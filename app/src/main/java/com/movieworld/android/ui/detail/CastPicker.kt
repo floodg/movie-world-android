@@ -33,10 +33,26 @@ import com.movieworld.android.formatTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
-private data class CastReceiver(val id: String, val name: String)
+internal data class CastReceiver(val id: String, val name: String, val deviceId: String? = null, val endpoint: String? = null)
+
+internal fun distinctCastReceivers(receivers: List<CastReceiver>): List<CastReceiver> {
+    val deviceIds = mutableSetOf<String>()
+    val endpoints = mutableSetOf<String>()
+    return receivers.filter { receiver ->
+        val duplicate = receiver.deviceId in deviceIds || receiver.endpoint in endpoints
+        receiver.deviceId?.let(deviceIds::add)
+        receiver.endpoint?.let(endpoints::add)
+        !duplicate
+    }.sortedBy { it.name }
+}
 
 @Composable
-internal fun CastPicker(resume: Long, onDismiss: () -> Unit, onSelect: (String, Boolean) -> Unit) {
+internal fun CastPicker(
+    resume: Long,
+    onDismiss: () -> Unit,
+    onFindOtherTvs: (() -> Unit)?,
+    onSelect: (String, Boolean) -> Unit,
+) {
     val context = LocalContext.current
     var sdk by remember { mutableStateOf<CastContext?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -60,11 +76,16 @@ internal fun CastPicker(resume: Long, onDismiss: () -> Unit, onSelect: (String, 
         if (selector == null) return@DisposableEffect onDispose {}
         val router = MediaRouter.getInstance(context)
         fun refresh() {
-            receivers = router.routes.filter { route ->
+            receivers = distinctCastReceivers(router.routes.filter { route ->
                 route.isEnabled && route.matchesSelector(selector) &&
-                    route.extras?.let(CastDevice::getFromBundle)
-                        ?.hasCapability(CastDevice.CAPABILITY_VIDEO_OUT) != false
-            }.map { CastReceiver(it.id, it.name) }.sortedBy { it.name }
+                    route.deviceType != MediaRouter.RouteInfo.DEVICE_TYPE_REMOTE_SPEAKER
+            }.map { route ->
+                val device = route.extras?.let(CastDevice::getFromBundle)
+                val endpoint = device?.let { cast ->
+                    cast.inetAddress?.hostAddress?.let { "$it:${cast.servicePort}" }
+                }
+                CastReceiver(route.id, route.name, device?.deviceId?.takeIf { it.isNotBlank() }, endpoint)
+            })
         }
         val callback = object : MediaRouter.Callback() {
             override fun onRouteAdded(router: MediaRouter, route: MediaRouter.RouteInfo) = refresh()
@@ -108,5 +129,8 @@ internal fun CastPicker(resume: Long, onDismiss: () -> Unit, onSelect: (String, 
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = onFindOtherTvs?.let { find ->
+            { TextButton(onClick = find) { Text("Find TVs in settings") } }
+        },
     )
 }

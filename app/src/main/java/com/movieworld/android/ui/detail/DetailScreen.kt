@@ -86,7 +86,8 @@ import com.movieworld.android.ui.theme.ScrimStrong
 import com.movieworld.android.ui.theme.ScrimTransparent
 
 @Composable
-fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, contentPadding: PaddingValues, onActor: (String) -> Unit = {}) {
+fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, contentPadding: PaddingValues,
+    onActor: (String) -> Unit = {}, onFindOtherTvs: (() -> Unit)? = null) {
     val graph = LocalAppGraph.current
     val viewModel: DetailViewModel = viewModel(key = "detail-$movieId") { DetailViewModel(graph, movieId) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -154,6 +155,7 @@ fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, 
         },
         onPlayLocal = { restart -> pickerRestart = restart; picker.launch(arrayOf("video/*")) },
         onOpenTelegram = graph.openTelegram,
+        onFindOtherTvs = onFindOtherTvs,
         contentPadding = contentPadding,
     )
 }
@@ -180,6 +182,7 @@ fun DetailContent(
     onPlayDevice: () -> Unit = {},
     onPlayTv: () -> Unit = {},
     onCastToTv: ((String, Boolean) -> Unit)? = null,
+    onFindOtherTvs: (() -> Unit)? = null,
 ) {
     val movie = state.movie
     val details = state.details
@@ -192,7 +195,10 @@ fun DetailContent(
     var localChoice by rememberSaveable { mutableStateOf(false) }
     var showCastPicker by rememberSaveable(movie?.id) { mutableStateOf(false) }
     if (showCastPicker && !cast.active && onCastToTv != null) {
-        CastPicker(state.resume, onDismiss = { showCastPicker = false }) { route, restart ->
+        val findOtherTvs = onFindOtherTvs?.let { openSettings ->
+            { showCastPicker = false; openSettings() }
+        }
+        CastPicker(state.resume, onDismiss = { showCastPicker = false }, onFindOtherTvs = findOtherTvs) { route, restart ->
             showCastPicker = false
             onCastToTv(route, restart)
         }

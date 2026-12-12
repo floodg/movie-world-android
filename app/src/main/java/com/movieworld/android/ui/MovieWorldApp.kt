@@ -210,6 +210,7 @@ fun MovieWorldApp(graph: AppGraph) {
                     val id = backStack.arguments?.getString("id").orEmpty()
                     DetailScreen(id, onBack = { navController.popBackStack() },
                         onActor = { navController.navigate(Routes.actor(it)) },
+                        onFindOtherTvs = { navController.navigate(Routes.SETTINGS) },
                         onOpen = { navController.navigate(Routes.movie(it)) }, contentPadding = padding)
                 }
                 composable(Routes.SETTINGS) { TvSettingsScreen(onBack = { navController.popBackStack() }) }
