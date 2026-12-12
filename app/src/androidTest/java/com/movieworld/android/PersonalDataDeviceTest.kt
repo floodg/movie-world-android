@@ -75,8 +75,7 @@ class PersonalDataDeviceTest {
             old.execSQL("INSERT INTO favourites VALUES ('1305',1,NULL,1)")
             old.version = 2
         }
-        val db = Room.databaseBuilder(context, PlaybackDatabase::class.java, name)
-            .addMigrations(PlaybackDatabase.MIGRATION_2_3).build()
+        val db = PlaybackDatabase.open(context, name)
         try {
             assertEquals(300L, db.access().find("1305").position)
             assertEquals("", db.access().find("1305").origin)

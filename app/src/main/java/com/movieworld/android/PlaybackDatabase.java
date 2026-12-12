@@ -49,13 +49,17 @@ public abstract class PlaybackDatabase extends RoomDatabase {
         }
     };
 
+    static PlaybackDatabase open(Context context, String name) {
+        return Room.databaseBuilder(context.getApplicationContext(), PlaybackDatabase.class, name)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .build();
+    }
+
     public static PlaybackDatabase get(Context context) {
         if (instance == null) {
             synchronized (PlaybackDatabase.class) {
                 if (instance == null) {
-                    instance = Room.databaseBuilder(
-                        context.getApplicationContext(), PlaybackDatabase.class, "playback.sqlite"
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build();
+                    instance = open(context, "playback.sqlite");
                 }
             }
         }
