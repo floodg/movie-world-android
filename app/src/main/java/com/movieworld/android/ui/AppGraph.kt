@@ -10,6 +10,7 @@ import com.movieworld.android.PlaybackDatabase
 /** Process-wide dependencies handed to ViewModels through composition. */
 class AppGraph(context: Context, val openTelegram: (String) -> Unit) {
     private val app = context.applicationContext
+    val downloads = com.movieworld.android.MovieDownloads(app)
     val catalogue = Catalogue(app)
     val favourites = Favourites.get(app)
     val cloud = CloudSync.get(app)

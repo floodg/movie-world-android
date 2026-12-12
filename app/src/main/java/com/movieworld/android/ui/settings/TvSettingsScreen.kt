@@ -1,6 +1,9 @@
 package com.movieworld.android.ui.settings
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,7 +62,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.movieworld.android.safeSetupError
 import com.movieworld.android.PcPlayback
@@ -69,6 +71,8 @@ import com.movieworld.android.Playback
 import com.movieworld.android.Renderer
 import com.movieworld.android.TelegramSource
 import com.movieworld.android.TvNetwork
+import com.movieworld.android.TvConnection
+import com.movieworld.android.WifiTvNetwork
 import com.movieworld.android.ui.LocalAppGraph
 import com.movieworld.android.ui.components.AppIcons
 import com.movieworld.android.ui.components.PrimaryButton
@@ -98,7 +102,9 @@ fun TvSettingsScreen(onBack: () -> Unit) {
     val prefs = remember { context.getSharedPreferences("tv", Context.MODE_PRIVATE) }
     val home = remember { HomeConnection.get(context) }
     val connection by home.state.collectAsStateWithLifecycle()
-    var address by rememberSaveable { mutableStateOf(prefs.getString("description", "").orEmpty()) }
+    val tvConnection = remember { TvConnection.get(context) }
+    val tvState by tvConnection.state.collectAsStateWithLifecycle()
+    var address by rememberSaveable { mutableStateOf("") }
     var pcAddress by rememberSaveable { mutableStateOf(prefs.getString("pc-server", "").orEmpty()) }
     var pcSaved by remember { mutableStateOf(prefs.getString("pc-server", "").orEmpty()) }
     var apiId by rememberSaveable { mutableStateOf("") }
@@ -106,10 +112,19 @@ fun TvSettingsScreen(onBack: () -> Unit) {
     var apiHash by remember { mutableStateOf("") }
     var challenge by remember { mutableStateOf("") }
     var devices by remember { mutableStateOf(emptyList<Renderer>()) }
+    var devicesNetwork by remember { mutableStateOf(WifiTvNetwork()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var saved by remember { mutableStateOf(prefs.getString("name", null)) }
-    var savedId by remember { mutableStateOf(prefs.getString("renderer-id", null)) }
+    LaunchedEffect(tvState.networkKey) {
+        devices = emptyList()
+        address = tvState.savedDescription.orEmpty()
+    }
+    LaunchedEffect(tvState.savedDescription) {
+        tvState.savedDescription?.let { address = it }
+    }
+    val wifiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        tvConnection.recheckNetwork()
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
         try { withContext(Dispatchers.IO) { source.start() } }
@@ -125,13 +140,9 @@ fun TvSettingsScreen(onBack: () -> Unit) {
             finally { busy = false }
         }
     }
-    fun save(tv: Renderer) {
-        prefs.edit {
-            putString("description", tv.description).putString("name", tv.name).putString("renderer-id", tv.id)
-        }
+    fun save(tv: Renderer, network: WifiTvNetwork) {
+        tvConnection.select(tv, network)
         address = tv.description
-        saved = tv.name
-        savedId = tv.id
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -154,21 +165,42 @@ fun TvSettingsScreen(onBack: () -> Unit) {
                 SettingsCard(
                     title = "Your TV",
                     icon = AppIcons.Tv,
-                    connected = saved != null,
-                    status = saved?.let { "Selected · $it" } ?: "Not set up",
+                    connected = tvState.renderer != null,
+                    status = tvState.message,
                 ) {
-                    Text("Connect this phone and the TV to the same Wi-Fi. The phone hosts the video unless your home PC already has a cached copy.",
+                    Text("Movie World remembers the last TV you choose for each Wi-Fi network and selects it automatically when you return or open the app.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    tvState.networkKey.name?.let {
+                        Text("Wi-Fi · $it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (tvState.permissionRequired) {
+                        Text("Allow precise location while using the app so Android can share the Wi-Fi name. Movie World uses it to remember each network’s TV; it does not track your location.",
+                            style = MaterialTheme.typography.bodySmall)
+                        SecondaryButton("Allow Wi-Fi recognition", modifier = Modifier.fillMaxWidth(), onClick = {
+                            wifiPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                        })
+                    } else if (tvState.locationRequired) {
+                        Text("Turn on Location in Android settings to recognise this Wi-Fi and remember its TV.", style = MaterialTheme.typography.bodySmall)
+                        SecondaryButton("Open location settings", modifier = Modifier.fillMaxWidth(), onClick = {
+                            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        })
+                    } else if (tvState.wifi && tvState.networkKey.name == null) {
+                        Text("Wi-Fi name unavailable. A TV chosen now is used for this connection only.", style = MaterialTheme.typography.bodySmall)
+                    }
                     Spacer(Modifier.height(Dimens.lg))
                     PrimaryButton("Find TVs", icon = Icons.Filled.Search, enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                         runWork {
-                            devices = withContext(Dispatchers.IO) { TvNetwork(context).discover() }
+                            val network = tvConnection.state.value.networkKey
+                            val found = withContext(Dispatchers.IO) { TvNetwork(context).discover() }
+                            check(network == tvConnection.state.value.networkKey) { "Wi-Fi changed. Find TVs again." }
+                            devicesNetwork = network
+                            devices = found
                             if (devices.isEmpty()) error = "No TV found. Turn on the TV or enter its DLNA description URL below."
                         }
                     })
                     if (devices.isNotEmpty()) {
                         Spacer(Modifier.height(Dimens.md))
-                        devices.forEach { tv -> DeviceRow(tv, selected = tv.id == savedId, enabled = !busy, onSelect = { save(tv) }) }
+                        devices.forEach { tv -> DeviceRow(tv, selected = tv.id == tvState.savedId, enabled = !busy, onSelect = { runWork { save(tv, devicesNetwork) } }) }
                     }
                     Spacer(Modifier.height(Dimens.lg))
                     OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(),
@@ -176,8 +208,9 @@ fun TvSettingsScreen(onBack: () -> Unit) {
                     Spacer(Modifier.height(Dimens.sm))
                     SecondaryButton("Check and save TV", enabled = !busy && address.isNotBlank(), modifier = Modifier.fillMaxWidth(), onClick = {
                         runWork {
+                            val network = tvConnection.state.value.networkKey
                             val tv = withContext(Dispatchers.IO) { TvNetwork(context).renderer(address.trim()) }
-                            save(tv)
+                            save(tv, network)
                         }
                     })
                 }
@@ -191,7 +224,7 @@ fun TvSettingsScreen(onBack: () -> Unit) {
             item(key = "pc") {
                 SettingsCard(title = "Home PC", icon = AppIcons.Tv,
                     connected = connection.address != null, status = connection.message) {
-                    Text("On Wi-Fi, Movie World finds your home PC automatically. When the PC and selected TV are available, Play uses the TV and prefers the PC's saved movie. Away from home, Play opens the video on this device.")
+                    Text("On Wi-Fi, Movie World finds your home PC automatically. Play uses this network's saved TV when it is available and prefers a saved movie on the PC. Without a reachable saved TV, Play opens the video on this device.")
                     connection.address?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     SecondaryButton("Find home PC", enabled = !busy && !connection.searching, modifier = Modifier.fillMaxWidth(), onClick = {
                         home.enableDiscovery()
@@ -219,7 +252,7 @@ fun TvSettingsScreen(onBack: () -> Unit) {
                         home.usePhoneOnly()
                         pcSaved = ""
                         pcAddress = ""
-                    }) { Text("Use phone only") }
+                    }) { Text("Disconnect home PC") }
                 }
             }
             item(key = "account") {

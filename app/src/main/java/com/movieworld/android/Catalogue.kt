@@ -15,6 +15,7 @@ data class MovieDetails(
     val backdrop: String?,
     val genres: List<String>,
     val cast: List<String>,
+    val runtimeMinutes: Int? = null,
 )
 data class Featured(val movie: Movie, val backdrop: String?, val telegram: String?, val genres: List<String>)
 
@@ -228,7 +229,7 @@ class Catalogue(private val context: Context) {
             buildList { while (rows.moveToNext()) add(rows.getString(0)) }
         }
         db.rawQuery(
-            "SELECT m.overview, m.telegram_url, m.backdrop_url FROM movies m WHERE m.id = ? AND $visible",
+            "SELECT m.overview, m.telegram_url, m.backdrop_url, m.runtime_minutes FROM movies m WHERE m.id = ? AND $visible",
             arrayOf(id)
         ).use { rows ->
             if (!rows.moveToFirst()) return@read null
@@ -238,6 +239,7 @@ class Catalogue(private val context: Context) {
                          WHERE mg.movie_id = ? AND g.name <> 'Adult' ORDER BY g.name"""),
                 names("""SELECT a.name FROM movie_actors ma JOIN actors a ON a.id = ma.actor_id
                          WHERE ma.movie_id = ? ORDER BY ma.billing_order, a.name LIMIT 12"""),
+                runtimeMinutes = if (rows.isNull(3)) null else rows.getInt(3).takeIf { it > 0 },
             )
         }
     }

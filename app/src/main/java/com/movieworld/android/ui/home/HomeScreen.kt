@@ -222,6 +222,11 @@ private fun Hero(
                 val meta = (listOfNotNull(movie.year, movie.rating?.let { "IMDb $it" }) + featured.genres).joinToString("  ·  ")
                 Text(meta, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val downloads = com.movieworld.android.ui.components.rememberDownloadStatus(movie)
+                if (downloads.downloaded) {
+                    Spacer(Modifier.height(Dimens.sm))
+                    com.movieworld.android.ui.components.DownloadBadge(downloads)
+                }
                 Spacer(Modifier.height(Dimens.lg))
                 PrimaryButton(
                     text = playLabel(resume, destination), onClick = { onPlay(featured) }, icon = Icons.Filled.PlayArrow,

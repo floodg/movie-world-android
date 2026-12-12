@@ -16,7 +16,7 @@ import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 import java.util.List;
 
-@Database(entities = {PlaybackDatabase.Progress.class, PlaybackDatabase.Favourite.class, PlaybackDatabase.SyncState.class}, version = 3, exportSchema = false)
+@Database(entities = {PlaybackDatabase.Progress.class, PlaybackDatabase.Favourite.class, PlaybackDatabase.SyncState.class, PlaybackDatabase.Download.class}, version = 4, exportSchema = false)
 public abstract class PlaybackDatabase extends RoomDatabase {
     public abstract Access access();
     private static volatile PlaybackDatabase instance;
@@ -43,13 +43,19 @@ public abstract class PlaybackDatabase extends RoomDatabase {
         }
     };
 
+    static final Migration MIGRATION_3_4 = new Migration(3, 4) {
+        @Override public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS downloads (movieId TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL, bytes INTEGER NOT NULL)");
+        }
+    };
+
     public static PlaybackDatabase get(Context context) {
         if (instance == null) {
             synchronized (PlaybackDatabase.class) {
                 if (instance == null) {
                     instance = Room.databaseBuilder(
                         context.getApplicationContext(), PlaybackDatabase.class, "playback.sqlite"
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build();
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build();
                 }
             }
         }
@@ -82,8 +88,19 @@ public abstract class PlaybackDatabase extends RoomDatabase {
         @NonNull public String value = "";
     }
 
+    /** Device-local file index; excluded from personal-data sync and snapshots. */
+    @Entity(tableName = "downloads")
+    public static class Download {
+        @PrimaryKey @NonNull public String movieId = "";
+        @NonNull public String path = "";
+        public long bytes;
+    }
+
     @Dao
     public interface Access {
+        @Query("SELECT * FROM downloads WHERE movieId = :id LIMIT 1") Download download(String id);
+        @Insert(onConflict = OnConflictStrategy.REPLACE) void saveDownload(Download download);
+        @Query("DELETE FROM downloads WHERE movieId = :id") void deleteDownload(String id);
         @Query("SELECT value FROM sync_state WHERE `key` = :key") String syncValue(String key);
         @Insert(onConflict = OnConflictStrategy.REPLACE) void saveSyncValue(SyncState state);
         @Query("SELECT * FROM progress") List<Progress> allProgress();

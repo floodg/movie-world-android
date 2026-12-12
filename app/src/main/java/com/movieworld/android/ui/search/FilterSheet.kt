@@ -49,6 +49,7 @@ fun FilterSheet(
         shape = SheetShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
+        com.movieworld.android.VolumeKeyWindow()
         Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.xl).navigationBarsPadding().padding(bottom = Dimens.xl)) {
             Text("Filters", style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(Dimens.xl))

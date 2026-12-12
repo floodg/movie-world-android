@@ -2,6 +2,8 @@ package com.movieworld.android
 
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
 
@@ -21,17 +23,7 @@ internal object SrtSubtitles {
         }
         val bytes = output.toByteArray()
         require(bytes.size <= LIMIT) { "Choose an SRT file smaller than 2 MB." }
-        val bom = bytes.take(2).map { it.toInt() and 255 }
-        val charset = when (bom) {
-            listOf(255, 254), listOf(254, 255) -> Charsets.UTF_16
-            else -> Charsets.UTF_8
-        }
-        val text = try {
-            charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
-        } catch (_: java.nio.charset.CharacterCodingException) {
-            error("Save the subtitles as UTF-8 or UTF-16 SRT and choose them again.")
-        }
+        val text = decode(bytes)
         require('\u0000' !in text) { "Choose a text SRT file." }
         val blocks = text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
             .trim().split(Regex("\n[ \\t]*\n+"))
@@ -58,5 +50,27 @@ internal object SrtSubtitles {
         }
         require(result.isNotEmpty()) { "No subtitle cues remain at this timing offset." }
         return result.joinToString("\n\n", postfix = "\n")
+    }
+
+    private fun decode(bytes: ByteArray): String {
+        fun decodeAs(charset: Charset): String = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+
+        val prefix = bytes.take(3).map { it.toInt() and 255 }
+        return try {
+            when {
+                prefix.take(2) in listOf(listOf(0xff, 0xfe), listOf(0xfe, 0xff)) -> decodeAs(Charsets.UTF_16)
+                prefix == listOf(0xef, 0xbb, 0xbf) -> decodeAs(Charsets.UTF_8)
+                else -> try {
+                    decodeAs(Charsets.UTF_8)
+                } catch (_: CharacterCodingException) {
+                    decodeAs(Charset.forName("windows-1252"))
+                }
+            }
+        } catch (_: CharacterCodingException) {
+            error("The subtitle text could not be decoded. Save it as a UTF-8 SRT and import it again.")
+        }
     }
 }

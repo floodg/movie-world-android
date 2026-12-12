@@ -17,6 +17,18 @@ class SubtitlesTest {
         assertEquals(normalized, SrtSubtitles.prepare(srt.toByteArray(Charsets.UTF_16).inputStream()))
     }
 
+    @Test fun importsWindows1252WithAccentsAndSmartPunctuation() {
+        val text = srt.replace("Hello café", "“Hello café” — it’s open.")
+        val legacy = text.toByteArray(java.nio.charset.Charset.forName("windows-1252"))
+        assertEquals(SrtSubtitles.prepare(text.byteInputStream()), SrtSubtitles.prepare(legacy.inputStream()))
+    }
+
+    @Test fun malformedBomMarkedUtf8DoesNotFallBackToWindows1252() {
+        val legacy = srt.toByteArray(java.nio.charset.Charset.forName("windows-1252"))
+        val declaredUtf8 = "\uFEFF".toByteArray() + legacy
+        assertThrows(IllegalStateException::class.java) { SrtSubtitles.prepare(declaredUtf8.inputStream()) }
+    }
+
     @Test fun positiveAndNegativeTimingPreserveValidCues() {
         assertTrue(SrtSubtitles.prepare(srt.byteInputStream(), 500).contains("00:00:00,600 --> 00:00:01,500"))
         assertTrue(SrtSubtitles.prepare(srt.byteInputStream(), -500).contains("00:00:00,000 --> 00:00:00,500"))
@@ -35,7 +47,12 @@ class SubtitlesTest {
         }
         assertThrows(IllegalArgumentException::class.java) { SrtSubtitles.prepare(srt.byteInputStream(), 30001) }
         assertThrows(IllegalArgumentException::class.java) { SrtSubtitles.prepare(srt.byteInputStream(), -30000) }
-        assertThrows(IllegalStateException::class.java) { SrtSubtitles.prepare(byteArrayOf(0xff.toByte(), 0x80.toByte()).inputStream()) }
+        assertThrows(IllegalArgumentException::class.java) {
+            SrtSubtitles.prepare(byteArrayOf(0xff.toByte(), 0x80.toByte()).inputStream())
+        }
+        assertThrows(IllegalStateException::class.java) {
+            SrtSubtitles.prepare(byteArrayOf(0xff.toByte(), 0xfe.toByte(), 0x80.toByte()).inputStream())
+        }
     }
 
     @Test fun samsungHeadersAndSubtitleCapabilityServeTheActualSrt() {
