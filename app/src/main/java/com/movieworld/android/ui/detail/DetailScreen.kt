@@ -183,6 +183,8 @@ fun DetailContent(
 ) {
     val movie = state.movie
     val details = state.details
+    val downloads = movie?.let { com.movieworld.android.ui.components.rememberDownloadStatus(it) }
+        ?: com.movieworld.android.DownloadStatus()
     val window = windowSize()
     val backdropHeight = if (window.isLandscape) window.height * 0.7f else window.width * 0.62f + 60.dp
     var subtitleBusy by remember(movie?.id) { mutableStateOf(false) }
@@ -233,15 +235,27 @@ fun DetailContent(
                 Column(Modifier.padding(horizontal = Dimens.screenPadding)) {
                     Text(movie.title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
                     Spacer(Modifier.height(Dimens.sm))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.sm)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalArrangement = Arrangement.spacedBy(Dimens.xs)) {
                         movie.year?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         movie.rating?.let { RatingBadge(it, onDark = false) }
                         if (details != null && details.genres.isNotEmpty()) {
                             Text(details.genres.joinToString(" · "), style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        details?.runtimeMinutes?.takeIf { it > 0 }?.let { minutes ->
+                            val runtime = buildList {
+                                if (minutes >= 60) add("${minutes / 60}h")
+                                if (minutes % 60 > 0) add("${minutes % 60}m")
+                            }.joinToString(" ")
+                            Text(runtime, style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
+            }
+            if (downloads.downloaded) item(key = "downloaded") {
+                com.movieworld.android.ui.components.DownloadBadge(downloads,
+                    Modifier.padding(horizontal = Dimens.screenPadding).padding(top = Dimens.sm))
             }
             item(key = "actions") {
                 val resume = state.resume
@@ -373,7 +387,7 @@ fun DetailContent(
     if (localChoice) {
         AlertDialog(
             onDismissRequest = { localChoice = false },
-            title = { Text("Play downloaded video") },
+            title = { com.movieworld.android.VolumeKeyWindow(); Text("Play downloaded video") },
             text = { Text("Choose the video file for this movie, for example one downloaded by Telegram. Resume from ${com.movieworld.android.formatTime(state.resume)} or start over?") },
             confirmButton = { TextButton(onClick = { localChoice = false; onPlayLocal(false) }) { Text("Choose and resume") } },
             dismissButton = { TextButton(onClick = { localChoice = false; onPlayLocal(true) }) { Text("Choose and start over") } },

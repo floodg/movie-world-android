@@ -35,6 +35,7 @@ object Playback {
     internal val mutableState = MutableStateFlow(CastState())
     val state = mutableState.asStateFlow()
     val revision = MutableStateFlow(0L)
+    val volume = VolumeFeedback.state
     @Volatile internal var deviceVisible = false
     internal val pendingDevicePlay = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -59,8 +60,7 @@ object Playback {
     /** Called while the app is visible; never starts, replaces or downloads a movie. */
     suspend fun observePc(context: Context) {
         if (state.value.active) return
-        val prefs = context.getSharedPreferences("tv", Context.MODE_PRIVATE)
-        val selected = prefs.getString("renderer-id", "").orEmpty()
+        val selected = TvConnection.get(context).state.value.savedId.orEmpty()
         if (HomeConnection.get(context).state.value.address == null || selected.isBlank()) return
         val session = try {
             withContext(Dispatchers.IO) { HomeConnection.get(context).client().activeSession() }
@@ -74,6 +74,16 @@ object Playback {
                 putExtra("movie", session.movieId)
                 putExtra("title", session.title)
             })
+    }
+
+    internal fun adjustVolume(context: Context, session: String, steps: Int) {
+        if (!VolumeFeedback.foreground || state.value.sessionId != session) return
+        context.startService(Intent(context, PlaybackService::class.java).apply {
+            action = "volume"
+            putExtra("session", session)
+            putExtra("steps", steps.coerceIn(-1, 1))
+            putExtra("epoch", VolumeFeedback.epoch.get())
+        })
     }
 
     fun control(context: Context, command: String, seconds: Long = 0) {
@@ -95,6 +105,7 @@ class PlaybackService : Service() {
     private var pcPlayback: PcPlayback? = null
     @Volatile private var googleCast: GoogleCastSession? = null
     private var wake: PowerManager.WakeLock? = null
+    private var streamingWifi: StreamingWifiLock? = null
     private var source: TelegramSource? = null
     private var currentId = ""
     private var restart = false
@@ -102,6 +113,9 @@ class PlaybackService : Service() {
     private var ownsTransport = false
     private var resumeRecovery = ResumeRecovery()
     private var localVideo: LocalVideoSession? = null
+    private var volumeController: TvVolumeController? = null
+    private var volumeDescription = ""
+    private var volumeRendererId = ""
     private val mutablePlayer = MutableStateFlow<androidx.media3.common.Player?>(null)
     inner class LocalBinder : android.os.Binder() {
         val player get() = mutablePlayer.asStateFlow()
@@ -120,6 +134,12 @@ class PlaybackService : Service() {
             "start", "attach-pc" -> {
                 if (playback?.isActive == true) return START_NOT_STICKY
                 currentId = intent.getStringExtra("movie") ?: return START_NOT_STICKY
+                volumeController?.close()
+                volumeController = null
+                VolumeFeedback.mutableState.value = VolumeState()
+                val volumePrefs = getSharedPreferences("tv", MODE_PRIVATE)
+                volumeDescription = volumePrefs.getString("description", "").orEmpty()
+                volumeRendererId = volumePrefs.getString("renderer-id", "").orEmpty()
                 OperationLog.record(this, "playback", "Playback requested", movieId = currentId)
                 restart = intent.getBooleanExtra("restart", false)
                 stopped = false
@@ -161,6 +181,9 @@ class PlaybackService : Service() {
                         update(error.message ?: "Playback failed")
                     } finally {
                         withContext(NonCancellable) {
+                            volumeController?.close()
+                            volumeController = null
+                            VolumeFeedback.mutableState.value = VolumeState()
                             commands.withLock {
                                 googleCast?.let { cast ->
                                     withContext(Dispatchers.Main.immediate) {
@@ -179,6 +202,8 @@ class PlaybackService : Service() {
                                 network = null
                             }
                             wake?.let { if (it.isHeld) it.release() }
+                            streamingWifi?.close()
+                            streamingWifi = null
                             Playback.mutableState.value = Playback.state.value.copy(active = false, playing = false, controllable = false)
                             stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
@@ -188,7 +213,16 @@ class PlaybackService : Service() {
             }
             "stop" -> {
                 stopped = true
+                volumeController?.close()
                 playback?.cancel()
+            }
+            "volume" -> {
+                val session = intent.getStringExtra("session").orEmpty()
+                val epoch = intent.getLongExtra("epoch", -1)
+                if (volumeCurrent(session, epoch)) {
+                    if (volumeController == null) volumeController = createVolumeController(session)
+                    volumeController?.adjust(intent.getIntExtra("steps", 0), epoch)
+                }
             }
             "pause", "resume", "seek" -> scope.launch {
                 commands.withLock {
@@ -271,6 +305,29 @@ class PlaybackService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun volumeCurrent(session: String, epoch: Long): Boolean {
+        val state = Playback.state.value
+        return playback?.isActive == true && VolumeFeedback.foreground && VolumeFeedback.epoch.get() == epoch &&
+            state.active && state.controllable && state.destination == PlaybackDestination.TV && state.sessionId == session
+    }
+
+    private fun createVolumeController(session: String): TvVolumeController {
+        val description = volumeDescription
+        val expectedRenderer = volumeRendererId
+        val directRenderer = renderer
+        val directNetwork = network
+        return TvVolumeController(scope, current = { volumeCurrent(session, it) }, resolve = {
+            check(expectedRenderer.isNotBlank() && description.isNotBlank()) { "The active TV is unavailable." }
+            val net = directNetwork ?: TvNetwork(this)
+            val tv = directRenderer ?: net.renderer(description, timeout = 2500)
+            check(tv.id == expectedRenderer) { "The TV at this address has changed." }
+            net.volumeControl(tv)
+        }, publish = { state ->
+            VolumeFeedback.mutableState.value = state
+            VolumeFeedback.messages.tryEmit(state.error ?: "TV volume ${state.level}")
+        })
     }
 
     private fun foreground(downloading: Boolean) {
@@ -389,6 +446,7 @@ class PlaybackService : Service() {
                 try { downloadTvMovie(intent, name) } finally { connection.cancel() }
             }
             check(file.length() > 0) { "The video is empty." }
+            streamingWifi = StreamingWifiLock(this)
             val server = MediaServer(address, file, mime, castCors = true)
             mediaServer = server
             update("Starting playback on $name…")
@@ -446,6 +504,7 @@ class PlaybackService : Service() {
             update("Downloading $progress$suffix")
             foreground(true)
         }
+        MovieDownloads.remember(this, currentId, file)
         return file to movie.mime
     }
 
@@ -483,6 +542,7 @@ class PlaybackService : Service() {
                     }
                 }
                 check(file.length() > 0) { "The video is empty." }
+                MovieDownloads.remember(this, currentId, file)
                 android.net.Uri.fromFile(file)
             }
             val srt = pcSubtitles(intent)
@@ -524,15 +584,15 @@ class PlaybackService : Service() {
     }
 
     private suspend fun cast(intent: Intent) {
-        val description = getSharedPreferences("tv", MODE_PRIVATE).getString("description", null)
-            ?: error("Choose a TV in TV settings first.")
+        val connection = TvConnection.get(this)
+        val tv = connection.refresh(force = true)
+            ?: error(if (connection.state.value.savedName == null) "Choose a TV in TV settings first."
+                else "Saved TV unavailable. Turn it on and connect to the same Wi-Fi.")
         val net = TvNetwork(this)
         network = net
-        val tv = net.renderer(description)
-        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
-        val expected = prefs.getString("renderer-id", null)
-        check(expected == null || tv.id == expected) { "The TV at this address has changed. Choose it again in TV settings." }
         renderer = tv
+        volumeDescription = tv.description
+        volumeRendererId = tv.id
         wake = getSystemService(PowerManager::class.java).newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK, "MovieWorld:TvPlayback").apply { acquire(6 * 60 * 60 * 1000L) }
         val db = PlaybackDatabase.get(this).access()
@@ -609,7 +669,10 @@ class PlaybackService : Service() {
             } else downloadTvMovie(intent)
             currentCoroutineContext().ensureActive()
             check(media.first.length() > 0) { "The video is empty." }
-            mediaServer = MediaServer(net.address, media.first, media.second, subtitleFile) { detail ->
+            val streamRecovery = StreamRecovery()
+            streamingWifi = StreamingWifiLock(this)
+            mediaServer = MediaServer(net.address, media.first, media.second, subtitleFile,
+                videoAborted = { streamRecovery.aborted(android.os.SystemClock.elapsedRealtime()) }) { detail ->
                 OperationLog.record(this@PlaybackService, "media", detail, movieId = currentId)
             }
             update("Starting ${tv.name}...")
@@ -718,6 +781,35 @@ class PlaybackService : Service() {
                     if (decision != ResumeRecovery.Decision.STOP) {
                         stopping = 0
                     } else if (++stopping >= 2) {
+                        val recovered = commands.withLock {
+                            currentCoroutineContext().ensureActive()
+                            val state = Playback.state.value
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (!stopped && streamRecovery.takeRetry(now, state.playing, state.position, state.duration)) {
+                                // Never replace another movie selected using the TV or another remote.
+                                val sameMovie = try { net.mediaUri(tv) == mediaServer!!.url }
+                                catch (_: Exception) { false }
+                                currentCoroutineContext().ensureActive()
+                                if (sameMovie) {
+                                    OperationLog.record(this@PlaybackService, "playback",
+                                        "Recovering aborted video connection at ${formatTime(state.position)}", movieId = currentId)
+                                    update("Reconnecting video at ${formatTime(state.position)}...")
+                                    resumeRecovery.resume(now, state.position)
+                                    net.play(tv, mediaServer!!.url, state.title, media.second, mediaServer!!.subtitleUrl)
+                                    pendingResume = state.position
+                                    resumeAttempts = 0
+                                    true
+                                } else {
+                                    ownsTransport = false
+                                    false
+                                }
+                            } else false
+                        }
+                        if (recovered) {
+                            stopping = 0
+                            delay(2_000)
+                            continue
+                        }
                         val state = Playback.state.value
                         val finished = state.duration > 0 && state.position >= state.duration - 30
                         update(if (finished) "Playback ended" else "Stopped on the TV. Your saved position is kept.")
@@ -754,9 +846,11 @@ class PlaybackService : Service() {
     }
 
     private suspend fun castFromPc(intent: Intent) {
-        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
-        val selected = prefs.getString("renderer-id", "").orEmpty()
-        check(selected.isNotBlank()) { "Choose a TV in TV settings first." }
+        val tv = TvConnection.get(this).refresh(force = true)
+            ?: error("Choose an available TV for this Wi-Fi in TV settings first.")
+        val selected = tv.id
+        volumeDescription = tv.description
+        volumeRendererId = tv.id
         HomeConnection.get(this).refresh()
         val pc = HomeConnection.get(this).client()
         update("Checking PC and TV...")
@@ -799,6 +893,7 @@ class PlaybackService : Service() {
                         source = tg
                         val file = File(media.file.local.path)
                         if (media.file.local.isDownloadingCompleted && file.isFile) {
+                            MovieDownloads.remember(this, currentId, file)
                             phoneFile = file
                             mime = media.mime
                         }
@@ -848,16 +943,17 @@ class PlaybackService : Service() {
     }
 
     private suspend fun attachPc(intent: Intent) {
-        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
+        val selected = TvConnection.get(this).state.value.savedId.orEmpty()
+        if (selected.isBlank()) { update("No TV selected for this Wi-Fi"); return }
         val pc = HomeConnection.get(this).client()
-        val job = pc.attach(intent.getStringExtra("job").orEmpty(),
-            prefs.getString("renderer-id", "").orEmpty())
+        val job = pc.attach(intent.getStringExtra("job").orEmpty(), selected)
         if (job == null) { update("Playback ended"); return }
         pcPlayback = pc
         monitorPc(pc, job)
     }
 
     private suspend fun monitorPc(pc: PcPlayback, initial: org.json.JSONObject) {
+        volumeRendererId = pc.session(initial).rendererId
         foreground(false)
         var job = initial
         var failures = 0
@@ -909,9 +1005,11 @@ class PlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        volumeController?.close()
         CloudSync.get(this).reconcileNow()
         playback?.cancel()
         mediaServer?.close()
+        streamingWifi?.close()
         wake?.let { if (it.isHeld) it.release() }
         scope.cancel()
         super.onDestroy()

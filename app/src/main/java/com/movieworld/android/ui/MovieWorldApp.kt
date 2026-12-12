@@ -154,7 +154,8 @@ fun MovieWorldApp(graph: AppGraph) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    CompositionLocalProvider(LocalAppGraph provides graph, LocalMessages provides messages) {
+    CompositionLocalProvider(LocalAppGraph provides graph, LocalMessages provides messages,
+        com.movieworld.android.ui.components.LocalMovieDownloads provides graph.downloads) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),

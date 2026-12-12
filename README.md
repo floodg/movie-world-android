@@ -4,8 +4,9 @@ A standalone Kotlin and Jetpack Compose movie catalogue for Android, with a bund
 
 ## Features
 
-- Automatically discover the home PC on Wi-Fi. Play defaults to the selected TV
-  only when both the PC and TV are reachable; otherwise it plays inside this app.
+- Remember the last TV selected for each Wi-Fi network and select it on startup
+  or Wi-Fi changes. Play uses that TV when reachable, including with the PC off.
+- Automatically discover the home PC on Wi-Fi and prefer its completed movie cache.
 - Watch on this device with video, play/pause, a seek bar, 30-second skips,
   fullscreen, audio-track selection and cached subtitles. Movies download fully
   before playback; completed downloads are reused while retained in the existing cache.
@@ -41,13 +42,21 @@ Open this folder in Android Studio and run the app on a physical Android phone. 
 
 ## Play on TV
 
+While Movie World is open, the phone's volume buttons adjust the active TV's
+volume during playing or paused TV playback, including streams hosted by the PC.
+The TV must advertise UPnP RenderingControl volume support. Brief messages confirm
+the TV's volume or explain a connection/support problem; failed volume requests
+do not stop the movie. Holding a button continues adjusting volume. Watching on
+the phone uses Android media volume, including fullscreen and paused playback.
+Other apps and the lock screen keep their normal volume-button behavior.
+
 ### Home and away
 
 The Home PC card in settings shows the current connection and offers **Find home
 PC** plus manual address entry. Automatic discovery requires the companion PC
 server's LAN advertisement update (`requirements.txt`, then restart the server).
 Saved addresses also work with older servers. If more than one PC is discovered,
-select the intended one. **Use phone only** disables PC discovery until **Find
+select the intended one. **Disconnect home PC** disables PC discovery until **Find
 home PC** or **Check and save PC** is used again.
 
 The main Play/Resume action follows the current connection. Choose **Play on TV**
@@ -70,6 +79,42 @@ background audio and transcoding are not included.
 Build with Android SDK Platform 36.1 and JDK 21. The runtime target remains 35
 and devices running Android 8.0 or newer remain supported. Device tests include
 a generated 12-second H.264/AAC video; they do not download a movie or sign in.
+
+### Recovering a dropped phone-hosted stream
+
+Phone-hosted video holds a Wi-Fi performance lock for the session. Android 13 and
+earlier can keep Wi-Fi out of power saving with the screen off; Android 14 and
+later apply the platform's foreground-only low-latency restrictions.
+
+If the phone reports a local video socket abort and the TV stops within 15 seconds,
+the app can reopen the same stream and seek to its last saved position. Recovery
+is limited to two such drops per session and verifies that the TV still has this
+movie selected. Ordinary peer resets, pauses, completed movies, and Stop without
+a recent local abort do not trigger this recovery. Failed recovery keeps saved
+progress available. Operation history includes transferred bytes and connection age.
+
+### Automatic TV reconnection
+
+Select a TV while connected to each Wi-Fi network (for example Home and Mum’s).
+Movie World remembers a separate last-selected TV for each exact Wi-Fi name
+(SSID). On startup, foreground return or Wi-Fi switch it selects that network’s TV,
+checks its saved address and rediscovers its renderer ID if the address changed.
+Choosing another TV replaces only the current network’s choice. A new Wi-Fi has
+no selected TV until you choose one. Access points using the same Wi-Fi name share
+one choice; give unrelated networks distinct names if they need different TVs.
+
+In TV settings, use **Allow Wi-Fi recognition** and grant precise location while
+using the app. Android requires this permission and Location enabled to expose
+the connected Wi-Fi name. Movie World does not request coordinates or background
+location. Without a readable name, manual TV selection works for the current
+connection only and is never stored under a shared unknown-network profile.
+
+The previously saved global TV is preserved and associated with a Wi-Fi only
+after that exact renderer is verified there. It never overwrites a saved network
+choice. Settings show the Wi-Fi name and TV connection status. Retries run while
+the app process is alive; opening the app also rechecks the current network.
+Reconnection does not start or move an existing movie. Play uses the reachable
+saved TV even without a PC; otherwise it plays on this device.
 
 ### Explicit TV playback
 
@@ -156,8 +201,8 @@ only after successful validation. These subtitles are separate from the video,
 so the movie does not need to be repackaged or re-downloaded just to add captions.
 
 The subtitle cache is disposable (up to 100 movies / 20 MB); Android or cache
-eviction may clear it. Source files are validated UTF-8/BOM-marked UTF-16 SRT,
-limited to 2 MB. Timing adjusts in half-second steps up to 30 seconds either way.
+eviction may clear it. SRT imports support UTF-8, BOM-marked UTF-16, and Windows-1252
+up to 2 MB. Timing adjusts in half-second steps up to 30 seconds either way.
 Stop casting before changing subtitles. Playback uses a private temporary copy,
 so cache replacement/eviction cannot alter an active subtitle stream.
 
@@ -168,3 +213,11 @@ works as before. Samsung CaptionInfo headers and DIDL metadata advertise the
 caption URL; physical RU7100 display and provider downloads with a real API key
 still require acceptance testing. Embedded tracks use the TV's playback controls.
 No transcription or automatic guarantee of release timing is included.
+
+Movie posters show a green download-complete icon when a full video is available
+on the phone or the connected home PC. The detail page and featured movie label
+the location as Phone, PC, or Phone + PC. Status refreshes while the app is visible;
+partial, expired and deleted phone files are excluded, and PC badges disappear
+when the home connection is unavailable. Availability checks never download a movie.
+The phone file index stays local and is excluded from personal-data sync. Existing
+Telegram downloads are discovered as their movies appear while Telegram is connected.

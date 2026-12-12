@@ -9,6 +9,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
  * so the app does not depend on the extended icon artifact.
  */
 object AppIcons {
+    val DownloadDone: ImageVector by lazy {
+        materialIcon("DownloadDone") {
+            materialPath {
+                moveTo(5f, 18f); horizontalLineTo(19f); verticalLineTo(20f); horizontalLineTo(5f); close()
+                moveTo(9.55f, 15f); lineTo(3.9f, 9.35f); lineTo(5.31f, 7.94f)
+                lineTo(9.55f, 12.18f); lineTo(18.74f, 2.99f); lineTo(20.15f, 4.4f); close()
+            }
+        }
+    }
+
     val History: ImageVector by lazy {
         materialIcon("History") {
             materialPath {

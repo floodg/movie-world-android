@@ -8,12 +8,13 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** A session exposes exactly one completed file, reachable only through a random capability path. */
 class MediaServer(address: InetAddress, private val file: File, private val mime: String, private val subtitle: File? = null,
-    private val castCors: Boolean = false, private val diagnostic: (String) -> Unit = {}) : Closeable {
+    private val castCors: Boolean = false,
+    private val videoAborted: () -> Unit = {},
+    private val diagnostic: (String) -> Unit = {}) : Closeable {
     private val server = ServerSocket().apply { bind(InetSocketAddress(address, 0), 8) }
     private val token = "/media/${UUID.randomUUID()}"
     val url = "http://${address.hostAddress}:${server.localPort}$token"
@@ -100,16 +101,28 @@ class MediaServer(address: InetAddress, private val file: File, private val mime
         respond(if (headers["range"] != null) "206 Partial Content" else "200 OK", count,
             if (headers["range"] != null) "Content-Range: bytes $start-$end/$length\r\n" else "")
         if (request[0] == "HEAD") return
-        RandomAccessFile(servedFile, "r").use { media ->
-            media.seek(start)
-            val buffer = ByteArray(128 * 1024)
-            var remaining = count
-            while (remaining > 0) {
-                val read = media.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                if (read < 0) break
-                output.write(buffer, 0, read)
-                remaining -= read
+        var sent = 0L
+        val started = System.nanoTime()
+        try {
+            RandomAccessFile(servedFile, "r").use { media ->
+                media.seek(start)
+                val buffer = ByteArray(128 * 1024)
+                var remaining = count
+                while (remaining > 0) {
+                    val read = media.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                    remaining -= read
+                    sent += read
+                }
             }
+        } catch (error: java.io.IOException) {
+            if (!server.isClosed) {
+                if (!isSubtitle && isLocalConnectionAbort(error)) runCatching { videoAborted() }
+                val age = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
+                report("Media ${if (isSubtitle) "subtitle" else "video"} interrupted after $sent of $count bytes, ${age}s: ${error.javaClass.simpleName}: ${error.message}")
+            }
+            throw error
         }
     }
 
