@@ -14,16 +14,14 @@ import kotlinx.coroutines.withContext
  * "My List" membership backed by Room so removals can sync as tombstones.
  * Imports the legacy SharedPreferences set once.
  */
-class Favourites private constructor(context: Context) {
+class Favourites internal constructor(context: Context, private val access: PlaybackDatabase.Access) {
     private val app = context.applicationContext
-    private val access = PlaybackDatabase.get(app).access()
     private val preferences = app.getSharedPreferences("movie-world", Context.MODE_PRIVATE)
     private val mutableIds = MutableStateFlow(emptySet<String>())
     val ids: StateFlow<Set<String>> = mutableIds.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
-        OperationLog.record(app, "app", "Movie World opened")
         scope.launch {
             migrateLegacyPrefs()
             refreshSync()
@@ -91,7 +89,10 @@ class Favourites private constructor(context: Context) {
     companion object {
         @Volatile private var instance: Favourites? = null
         fun get(context: Context): Favourites = instance ?: synchronized(this) {
-            instance ?: Favourites(context).also { instance = it }
+            instance ?: Favourites(context, PlaybackDatabase.get(context).access()).also {
+                OperationLog.record(context.applicationContext, "app", "Movie World opened")
+                instance = it
+            }
         }
     }
 }

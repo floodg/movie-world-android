@@ -4,7 +4,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.movieworld.android.ui.components.DownloadBadge
 import com.movieworld.android.ui.components.PosterCard
@@ -40,8 +39,7 @@ class DownloadIndicatorDeviceTest {
             old.execSQL("INSERT INTO progress VALUES ('1', 120, 600, 99, 0, 0, 'phone')")
             old.version = 3
         }
-        val db = Room.databaseBuilder(context, PlaybackDatabase::class.java, name)
-            .addMigrations(PlaybackDatabase.MIGRATION_3_4).build()
+        val db = PlaybackDatabase.open(context, name)
         try {
             assertEquals(120L, db.access().find("1").position)
             db.access().saveDownload(PlaybackDatabase.Download().apply {
