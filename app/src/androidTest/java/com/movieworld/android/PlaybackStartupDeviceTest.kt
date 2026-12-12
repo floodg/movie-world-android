@@ -30,7 +30,8 @@ class PlaybackStartupDeviceTest {
 
         try {
             seedDatabase(name, version)
-            PlaybackDatabase.open(context, name).use { db ->
+            val db = PlaybackDatabase.open(context, name)
+            try {
                 val access = db.access()
                 val favourites = Favourites(isolatedPreferences, access)
                 assertEquals(setOf("1305"), withTimeout(10_000) { favourites.ids.first { it.isNotEmpty() } })
@@ -49,6 +50,8 @@ class PlaybackStartupDeviceTest {
                 } else {
                     assertNull(access.download("1305"))
                 }
+            } finally {
+                db.close()
             }
         } finally {
             context.deleteDatabase(name)
