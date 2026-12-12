@@ -50,8 +50,8 @@ Saved addresses also work with older servers. If more than one PC is discovered,
 select the intended one. **Use phone only** disables PC discovery until **Find
 home PC** or **Check and save PC** is used again.
 
-The main Play/Resume action follows the current connection. Under **More options**,
-choose **Play on this device** or **Play on TV** explicitly. Phone playback needs
+The main Play/Resume action follows the current connection. Choose **Play on TV**
+explicitly from movie details or **Play on this device** under **More options**. Phone playback needs
 no TV setup and works over mobile data with the existing Telegram sign-in. A video
 download begins only after you request playback. Missing PC captions never block
 playback; ready captions for My List, Continue Watching and the open movie are
@@ -83,6 +83,31 @@ a generated 12-second H.264/AAC video; they do not download a movie or sign in.
 Completed videos are cached in app-private storage, with an 8 GB cache budget and a 256 MB free-space reserve for Telegram downloads. Individual files above 8 GB are rejected. Selected local videos are copied to a temporary app cache file during casting, then removed. One TV session is allowed at a time. Process termination stops the phone-hosted stream, and saved progress remains available for a new session.
 
 TV codec compatibility still needs testing on the Samsung RU7100. Unsupported files require a different encoding or the Open in Telegram action. The app does not transcode. Phone/code/password Telegram login is implemented. Additional Telegram account challenges are reported in settings. If Android terminates the service, open the app and retry. Android data-sync time limits apply to downloads.
+
+### Google Cast
+
+Connect your phone and Cast-enabled TV or Chromecast to the same Wi-Fi. With
+Telegram connected in Movie World, open a movie and tap **Cast to TV**, the Cast
+icon beside the TV playback action. Choose the receiver. Playback starts from
+your saved position unless you select **Start over** in the picker. Use the
+now-playing bar to pause, resume, seek or stop casting.
+
+The Chromecast streams the completed movie from the phone over Wi-Fi. A PC
+is optional for the app and can be off while casting. The PC cache currently
+starts DLNA playback jobs and has no standalone Cast media URL.
+
+For legacy receivers, use an H.264/AAC MP4 at up to High Profile level 4.1,
+1080p/30 fps. Movie World passes through the original format and reports a
+playback error if the receiver cannot load it.
+
+For the hardware check, test the **CHANGHONG UCC43F6000(P)-Ui** directly and
+test 2nd- and 3rd-generation Chromecast units. Verify discovery, a cold start
+with the PC off, play/pause, seek, stop, resume, and Start over. Test an
+incompatible file and confirm it gives an error. If the Changhong only appears
+in YouTube, repeat the test with a Chromecast connected over HDMI. Test an
+already configured 1st-generation unit if available. Google has ended support
+for that model. See [Cast media formats](https://developers.google.com/cast/docs/media)
+and [legacy Chromecast support](https://support.google.com/chromecast/answer/2998456).
 
 ## Development and verification
 

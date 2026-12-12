@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 
 /** A session exposes exactly one completed file, reachable only through a random capability path. */
 class MediaServer(address: InetAddress, private val file: File, private val mime: String, private val subtitle: File? = null,
-    private val diagnostic: (String) -> Unit = {}) : Closeable {
+    private val castCors: Boolean = false, private val diagnostic: (String) -> Unit = {}) : Closeable {
     private val server = ServerSocket().apply { bind(InetSocketAddress(address, 0), 8) }
     private val token = "/media/${UUID.randomUUID()}"
     val url = "http://${address.hostAddress}:${server.localPort}$token"
@@ -71,17 +71,25 @@ class MediaServer(address: InetAddress, private val file: File, private val mime
         }
         val output = socket.getOutputStream()
         val isSubtitle = subtitle != null && request.getOrNull(1) == "$token/subtitles.srt"
+        val isCastMedia = castCors && request.getOrNull(1) == token
         val servedFile = if (isSubtitle) subtitle!! else file
         val servedMime = if (isSubtitle) "application/x-subrip; charset=utf-8" else mime
         fun respond(code: String, size: Long, extra: String = "") {
             output.write(("HTTP/1.1 $code\r\nContent-Length: $size\r\nConnection: close\r\n" +
                 "Accept-Ranges: bytes\r\nContent-Type: $servedMime\r\n" +
+                (if (isCastMedia) "Access-Control-Allow-Origin: *\r\n" +
+                    "Access-Control-Expose-Headers: Accept-Ranges, Content-Length, Content-Range\r\n" else "") +
                 "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n" +
                 (if (!isSubtitle && request.getOrNull(1) == token && subtitleUrl != null)
                     "CaptionInfo.sec: $subtitleUrl\r\nCaptionInfoEx.sec: $subtitleUrl\r\n" else "") +
                 extra + "\r\n").toByteArray(Charsets.US_ASCII))
         }
         if (request.size < 2 || (request[1] != token && !isSubtitle)) { respond("404 Not Found", 0); return }
+        if (isCastMedia && request[0] == "OPTIONS") {
+            respond("204 No Content", 0, "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+                "Access-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Private-Network: true\r\n")
+            return
+        }
         if (request[0] !in listOf("GET", "HEAD")) { respond("405 Method Not Allowed", 0, "Allow: GET, HEAD\r\n"); return }
         val length = servedFile.length()
         val bounds = byteRange(headers["range"], length)

@@ -137,6 +137,14 @@ fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, 
         onPlayTv = {
             state.movie?.let { Playback.start(context, it, state.details?.telegram, false, destination = PlaybackDestination.TV) }
         },
+        onCastToTv = { route, restart ->
+            val movie = state.movie ?: return@DetailContent
+            try {
+                Playback.start(context, movie, state.details?.telegram, restart,
+                    destination = PlaybackDestination.GOOGLE_CAST, castRoute = route)
+                error = null
+            } catch (failure: Exception) { error = failure.message ?: "Cannot start casting" }
+        },
         onPlayPc = {
             val movie = state.movie ?: return@DetailContent
             try {
@@ -171,6 +179,7 @@ fun DetailContent(
     destination: PlaybackDestination = PlaybackDestination.TV,
     onPlayDevice: () -> Unit = {},
     onPlayTv: () -> Unit = {},
+    onCastToTv: ((String, Boolean) -> Unit)? = null,
 ) {
     val movie = state.movie
     val details = state.details
@@ -179,6 +188,13 @@ fun DetailContent(
     var subtitleBusy by remember(movie?.id) { mutableStateOf(false) }
     var optionsExpanded by rememberSaveable(movie?.id) { mutableStateOf(false) }
     var localChoice by rememberSaveable { mutableStateOf(false) }
+    var showCastPicker by rememberSaveable(movie?.id) { mutableStateOf(false) }
+    if (showCastPicker && !cast.active && onCastToTv != null) {
+        CastPicker(state.resume, onDismiss = { showCastPicker = false }) { route, restart ->
+            showCastPicker = false
+            onCastToTv(route, restart)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -240,13 +256,32 @@ fun DetailContent(
                         )
                         Spacer(Modifier.height(Dimens.md))
                     }
-                    PrimaryButton(
-                        text = if (ownSession) cast.message else playLabel(resume, destination),
-                        onClick = { onPlay(false) }, icon = Icons.Filled.PlayArrow,
-                        enabled = canStart, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(Dimens.md))
                     val link = details?.telegram?.takeIf(::isTelegramLink)
+                    val castButton: @Composable () -> Unit = {
+                        if (onCastToTv != null) {
+                            val casting = ownSession && cast.destination == PlaybackDestination.GOOGLE_CAST && cast.controllable
+                            IconButton(onClick = { showCastPicker = true }, enabled = canStart && link != null) {
+                                Icon(if (casting) AppIcons.CastConnected else AppIcons.Cast, contentDescription = "Cast to TV")
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalAlignment = Alignment.CenterVertically) {
+                        PrimaryButton(
+                            text = if (ownSession) cast.message else playLabel(resume, destination),
+                            onClick = { onPlay(false) }, icon = Icons.Filled.PlayArrow,
+                            enabled = canStart, modifier = Modifier.weight(1f),
+                        )
+                        if (destination == PlaybackDestination.TV) castButton()
+                    }
+                    if (destination != PlaybackDestination.TV) {
+                        Spacer(Modifier.height(Dimens.sm))
+                        Row(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalAlignment = Alignment.CenterVertically) {
+                            SecondaryButton("Play on TV", onClick = onPlayTv,
+                                icon = Icons.Filled.PlayArrow, enabled = canStart)
+                            castButton()
+                        }
+                    }
+                    Spacer(Modifier.height(Dimens.sm))
                     Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow).animateContentSize()) {
                         TextButton(
@@ -267,8 +302,10 @@ fun DetailContent(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalArrangement = Arrangement.spacedBy(Dimens.sm)) {
                                     SecondaryButton("Play on this device", onClick = onPlayDevice,
                                         icon = Icons.Filled.PlayArrow, enabled = canStart)
-                                    SecondaryButton("Play on TV", onClick = onPlayTv,
-                                        icon = Icons.Filled.PlayArrow, enabled = canStart)
+                                    if (destination == PlaybackDestination.TV) {
+                                        SecondaryButton("Play on TV", onClick = onPlayTv,
+                                            icon = Icons.Filled.PlayArrow, enabled = canStart)
+                                    }
                                     if (pcAvailable) SecondaryButton("Play from PC", onClick = onPlayPc,
                                         icon = Icons.Filled.PlayArrow, enabled = canStart)
                                     if (resume >= 15) SecondaryButton("Start over", onClick = { onPlay(true) }, icon = AppIcons.Replay, enabled = canStart)
