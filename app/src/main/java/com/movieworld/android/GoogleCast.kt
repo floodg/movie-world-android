@@ -61,6 +61,8 @@ internal class GoogleCastSession(context: Context, private val sdk: CastContext,
     private var device: CastDevice? = null
     private var listening = false
     private var startError: Int? = null
+    private var playbackSession: CastSession? = null
+    private var sessionEnded = false
     var name = "TV"
         private set
 
@@ -82,9 +84,20 @@ internal class GoogleCastSession(context: Context, private val sdk: CastContext,
             report("onSessionStartFailed", session, error)
         }
         override fun onSessionEnding(session: CastSession) = report("onSessionEnding", session)
-        override fun onSessionEnded(session: CastSession, error: Int) = report("onSessionEnded", session, error)
+        override fun onSessionEnded(session: CastSession, error: Int) {
+            if (session === playbackSession) sessionEnded = true
+            report("onSessionEnded", session, error)
+        }
         override fun onSessionResuming(session: CastSession, sessionId: String) = report("onSessionResuming", session)
-        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = report("onSessionResumed", session)
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
+            if (session === playbackSession ||
+                (routeSelected() && manager.currentCastSession === session && matchesDevice(session) == true)) {
+                playbackSession = session
+                sessionEnded = false
+                session.remoteMediaClient?.requestStatus()
+            }
+            report("onSessionResumed", session)
+        }
         override fun onSessionResumeFailed(session: CastSession, error: Int) = report("onSessionResumeFailed", session, error)
         override fun onSessionSuspended(session: CastSession, reason: Int) =
             report("onSessionSuspended reason=$reason", session)
@@ -154,6 +167,7 @@ internal class GoogleCastSession(context: Context, private val sdk: CastContext,
             val code = startError?.let { " (Cast error $it)" }.orEmpty()
             "Could not connect to $name$code. Check that it is on the same Wi-Fi and try again."
         }
+        playbackSession = manager.currentCastSession
     }
 
     private fun resolveRoute(selector: MediaRouteSelector): MediaRouter.RouteInfo? {
@@ -195,12 +209,21 @@ internal class GoogleCastSession(context: Context, private val sdk: CastContext,
         val failed get() = idle && idleReason == MediaStatus.IDLE_REASON_ERROR
     }
 
-    fun status(): Status? {
-        val receiver = client ?: return null
-        val status = receiver.mediaStatus ?: return null
+    fun status(): Status? = status(client)
+
+    private fun status(receiver: RemoteMediaClient?): Status? {
+        val status = receiver?.mediaStatus ?: return null
         if (status.mediaInfo?.contentId != contentId || contentId == null) return null
         return Status(status.playerState, status.idleReason,
             receiver.approximateStreamPosition / 1000, receiver.streamDuration / 1000)
+    }
+
+    data class Observation(val connected: Boolean, val ended: Boolean, val replaced: Boolean, val status: Status?)
+
+    fun observe(): Observation {
+        val receiver = client
+        val currentContent = receiver?.mediaInfo?.contentId
+        return Observation(receiver != null, sessionEnded, currentContent != null && currentContent != contentId, status(receiver))
     }
 
     suspend fun control(command: String, seconds: Long) {

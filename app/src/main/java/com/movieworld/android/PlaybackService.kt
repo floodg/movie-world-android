@@ -467,27 +467,39 @@ class PlaybackService : Service() {
             update("Starting playback on $name…")
             foreground(false)
             withContext(Dispatchers.Main.immediate) { cast.load(server.url, mime, Playback.state.value.title, saved) }
-            var missing = 0
+            val recovery = CastRecovery()
             var starting = 0
             while (true) {
-                val status = withContext(Dispatchers.Main.immediate) { cast.status() }
+                val sample = withContext(Dispatchers.Main.immediate) { cast.observe() }
+                val status = sample.status
                 check(status?.failed != true) { CAST_MEDIA_ERROR }
                 if (status?.finished == true) {
                     record(status)
                     break
                 }
-                if (status?.confirmed == true) {
-                    missing = 0
-                    record(status)
-                } else if (lastSaved == null) {
-                    check(++starting < 20) { CAST_MEDIA_ERROR }
-                } else if (status?.idle == true) {
+                if (sample.ended || (lastSaved != null && (sample.replaced || status?.idle == true))) {
                     update("Stopped")
                     break
-                } else if (status == null) {
-                    check(++missing < 5) { "Cast playback on $name is no longer available. Try again." }
-                } else {
-                    missing = 0 // The receiver can buffer while already playing a movie.
+                }
+                val waitingForFirstStatus = lastSaved == null && !recovery.waiting && sample.connected
+                val result = recovery.observe(android.os.SystemClock.elapsedRealtime(), status != null || waitingForFirstStatus)
+                when (result) {
+                    CastRecovery.Result.INTERRUPTED -> {
+                        trace.log("Cast media status lost; keeping the stream open for reconnection")
+                        Playback.mutableState.update {
+                            it.copy(message = "Reconnecting to $name…", playing = false, controllable = false, warning = null)
+                        }
+                    }
+                    CastRecovery.Result.WAITING -> Unit
+                    CastRecovery.Result.EXPIRED -> error("Cast playback on $name did not reconnect. Try again.")
+                    CastRecovery.Result.AVAILABLE, CastRecovery.Result.RECOVERED -> {
+                        if (result == CastRecovery.Result.RECOVERED) {
+                            trace.log("Cast media status recovered")
+                            update("Buffering on $name…")
+                        }
+                        if (status?.confirmed == true) record(status)
+                        else if (lastSaved == null) check(++starting < 20) { CAST_MEDIA_ERROR }
+                    }
                 }
                 foreground(false)
                 delay(2_000)
