@@ -53,7 +53,7 @@ internal fun CastPicker(
     resume: Long,
     onDismiss: () -> Unit,
     onFindOtherTvs: (() -> Unit)?,
-    onSelect: (String, Boolean, String) -> Unit,
+    onSelect: (String, Boolean, String, String?) -> Unit,
 ) {
     val context = LocalContext.current
     var sdk by remember { mutableStateOf<CastContext?>(null) }
@@ -137,7 +137,7 @@ internal fun CastPicker(
                                     handoff = receiver.id to attempt
                                     logCast(context, attempt, "Picker selected ${receiver.name} " +
                                         "present=${route != null} enabled=${route?.isEnabled} matchesSelector=$matches routes=${routes.size}")
-                                    onSelect(receiver.id, restart, attempt)
+                                    onSelect(receiver.id, restart, attempt, receiver.deviceId)
                                 }) { Text(receiver.name) }
                             }
                         }

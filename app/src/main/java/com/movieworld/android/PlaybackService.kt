@@ -39,7 +39,7 @@ object Playback {
     @Volatile internal var deviceVisible = false
     internal val pendingDevicePlay = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun start(context: Context, movie: Movie, telegram: String?, restart: Boolean, localUri: String? = null, subtitleUri: String? = null, subtitleDelayMs: Int = 0, fromPc: Boolean = false, destination: PlaybackDestination = PlaybackDestination.AUTO, castRoute: String? = null, castAttempt: String? = null) {
+    fun start(context: Context, movie: Movie, telegram: String?, restart: Boolean, localUri: String? = null, subtitleUri: String? = null, subtitleDelayMs: Int = 0, fromPc: Boolean = false, destination: PlaybackDestination = PlaybackDestination.AUTO, castRoute: String? = null, castAttempt: String? = null, castDeviceId: String? = null) {
         if (state.value.active) return
         val intent = Intent(context, PlaybackService::class.java).apply {
             action = "start"
@@ -54,6 +54,7 @@ object Playback {
             putExtra("destination", destination.name)
             putExtra("cast-route", castRoute)
             putExtra("cast-attempt", castAttempt)
+            putExtra("cast-device-id", castDeviceId)
         }
         androidx.core.content.ContextCompat.startForegroundService(context, intent)
     }
@@ -414,7 +415,8 @@ class PlaybackService : Service() {
         val route = intent.getStringExtra("cast-route") ?: error("Choose a Cast device first.")
         val address = TvNetwork(this).address
         val sdk = castContext(this)
-        val cast = withContext(Dispatchers.Main.immediate) { GoogleCastSession(this@PlaybackService, sdk, route, trace) }
+        val identity = CastRouteIdentity(route, intent.getStringExtra("cast-device-id"))
+        val cast = withContext(Dispatchers.Main.immediate) { GoogleCastSession(this@PlaybackService, sdk, identity, trace) }
         googleCast = cast
         update("Connecting to Cast device…")
         foreground(false)

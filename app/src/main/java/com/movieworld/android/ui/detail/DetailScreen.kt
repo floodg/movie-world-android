@@ -138,11 +138,12 @@ fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, 
         onPlayTv = {
             state.movie?.let { Playback.start(context, it, state.details?.telegram, false, destination = PlaybackDestination.TV) }
         },
-        onCastToTv = { route, restart, attempt ->
+        onCastToTv = { route, restart, attempt, deviceId ->
             val movie = state.movie ?: return@DetailContent
             try {
                 Playback.start(context, movie, state.details?.telegram, restart,
-                    destination = PlaybackDestination.GOOGLE_CAST, castRoute = route, castAttempt = attempt)
+                    destination = PlaybackDestination.GOOGLE_CAST, castRoute = route, castAttempt = attempt,
+                    castDeviceId = deviceId)
                 error = null
             } catch (failure: Exception) { error = failure.message ?: "Cannot start casting" }
         },
@@ -181,7 +182,7 @@ fun DetailContent(
     destination: PlaybackDestination = PlaybackDestination.TV,
     onPlayDevice: () -> Unit = {},
     onPlayTv: () -> Unit = {},
-    onCastToTv: ((String, Boolean, String) -> Unit)? = null,
+    onCastToTv: ((String, Boolean, String, String?) -> Unit)? = null,
     onFindOtherTvs: (() -> Unit)? = null,
 ) {
     val movie = state.movie
@@ -198,9 +199,9 @@ fun DetailContent(
         val findOtherTvs = onFindOtherTvs?.let { openSettings ->
             { showCastPicker = false; openSettings() }
         }
-        CastPicker(state.resume, onDismiss = { showCastPicker = false }, onFindOtherTvs = findOtherTvs) { route, restart, attempt ->
+        CastPicker(state.resume, onDismiss = { showCastPicker = false }, onFindOtherTvs = findOtherTvs) { route, restart, attempt, deviceId ->
             showCastPicker = false
-            onCastToTv(route, restart, attempt)
+            onCastToTv(route, restart, attempt, deviceId)
         }
     }
     Box(Modifier.fillMaxSize()) {
