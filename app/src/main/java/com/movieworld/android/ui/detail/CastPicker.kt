@@ -30,6 +30,8 @@ import com.google.android.gms.cast.CastDevice
 import com.google.android.gms.cast.framework.CastContext
 import com.movieworld.android.castContext
 import com.movieworld.android.formatTime
+import com.movieworld.android.logCast
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -51,7 +53,7 @@ internal fun CastPicker(
     resume: Long,
     onDismiss: () -> Unit,
     onFindOtherTvs: (() -> Unit)?,
-    onSelect: (String, Boolean) -> Unit,
+    onSelect: (String, Boolean, String) -> Unit,
 ) {
     val context = LocalContext.current
     var sdk by remember { mutableStateOf<CastContext?>(null) }
@@ -59,6 +61,7 @@ internal fun CastPicker(
     var searched by remember { mutableStateOf(false) }
     var restart by remember { mutableStateOf(false) }
     var receivers by remember { mutableStateOf(emptyList<CastReceiver>()) }
+    var handoff by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(context) {
         try {
@@ -94,7 +97,12 @@ internal fun CastPicker(
         }
         router.addCallback(selector, callback, MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN)
         refresh()
-        onDispose { router.removeCallback(callback) }
+        onDispose {
+            router.removeCallback(callback)
+            handoff?.let { (routeId, attempt) ->
+                logCast(context, attempt, "Picker scan stopped present=${router.routes.any { it.id == routeId }}")
+            }
+        }
     }
 
     AlertDialog(
@@ -121,7 +129,16 @@ internal fun CastPicker(
                         }
                         LazyColumn(Modifier.heightIn(max = 250.dp)) {
                             items(receivers, key = { it.id }) { receiver ->
-                                TextButton(onClick = { onSelect(receiver.id, restart) }) { Text(receiver.name) }
+                                TextButton(onClick = {
+                                    val attempt = UUID.randomUUID().toString().take(8)
+                                    val routes = MediaRouter.getInstance(context).routes
+                                    val route = routes.firstOrNull { it.id == receiver.id }
+                                    val matches = sdk?.mergedSelector?.let { route?.matchesSelector(it) }
+                                    handoff = receiver.id to attempt
+                                    logCast(context, attempt, "Picker selected ${receiver.name} " +
+                                        "present=${route != null} enabled=${route?.isEnabled} matchesSelector=$matches routes=${routes.size}")
+                                    onSelect(receiver.id, restart, attempt)
+                                }) { Text(receiver.name) }
                             }
                         }
                     }

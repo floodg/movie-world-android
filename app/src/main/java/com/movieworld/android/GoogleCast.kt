@@ -11,7 +11,9 @@ import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastOptions
+import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.OptionsProvider
+import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.SessionProvider
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import kotlinx.coroutines.Dispatchers
@@ -49,20 +51,46 @@ internal const val CAST_MEDIA_ERROR =
     "The receiver could not play this movie. Check the Wi-Fi connection or try an H.264/AAC MP4."
 
 /** Cast SDK objects and route selection stay on the Android main thread. */
-internal class GoogleCastSession(context: Context, private val sdk: CastContext, private val routeId: String) {
+internal class GoogleCastSession(context: Context, private val sdk: CastContext, private val routeId: String,
+    private val trace: CastTrace) {
     private val router = MediaRouter.getInstance(context)
     private val manager = sdk.sessionManager
     private var selected = false
     private var contentId: String? = null
     private var device: CastDevice? = null
+    private var listening = false
+    private var startError: Int? = null
     var name = "TV"
         private set
+
+    private fun matchesDevice(session: CastSession): Boolean? =
+        device?.let { expected -> session.castDevice?.let(expected::isSameDevice) }
+
+    private val sessionListener = object : SessionManagerListener<CastSession> {
+        private fun report(event: String, session: CastSession, status: Int? = null) {
+            val code = status?.let { " status=$it reason=${sdk.getCastReasonCodeForCastStatusCode(it)}" }.orEmpty()
+            trace.log("$event$code selectedRoute=${router.selectedRoute.id == routeId} deviceMatches=${matchesDevice(session)}")
+        }
+
+        override fun onSessionStarting(session: CastSession) = report("onSessionStarting", session)
+        override fun onSessionStarted(session: CastSession, sessionId: String) = report("onSessionStarted", session)
+        override fun onSessionStartFailed(session: CastSession, error: Int) {
+            if (matchesDevice(session) != false) startError = error
+            report("onSessionStartFailed", session, error)
+        }
+        override fun onSessionEnding(session: CastSession) = report("onSessionEnding", session)
+        override fun onSessionEnded(session: CastSession, error: Int) = report("onSessionEnded", session, error)
+        override fun onSessionResuming(session: CastSession, sessionId: String) = report("onSessionResuming", session)
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = report("onSessionResumed", session)
+        override fun onSessionResumeFailed(session: CastSession, error: Int) = report("onSessionResumeFailed", session, error)
+        override fun onSessionSuspended(session: CastSession, reason: Int) =
+            report("onSessionSuspended reason=$reason", session)
+    }
 
     private val client: RemoteMediaClient?
         get() = manager.currentCastSession
             ?.takeIf { session ->
-                router.selectedRoute.id == routeId && session.isConnected &&
-                    (device?.let { expected -> session.castDevice?.let(expected::isSameDevice) } != false)
+                router.selectedRoute.id == routeId && session.isConnected && matchesDevice(session) != false
             }
             ?.remoteMediaClient
 
@@ -70,20 +98,34 @@ internal class GoogleCastSession(context: Context, private val sdk: CastContext,
 
     suspend fun connect() {
         val selector = sdk.mergedSelector ?: error("Google Cast discovery is unavailable. Try again.")
-        val route = router.routes.firstOrNull {
-            it.id == routeId && it.isEnabled && it.matchesSelector(selector)
-        } ?: error("The Cast device is no longer available. Open Cast to TV to try again.")
+        val routes = router.routes
+        val route = routes.firstOrNull { it.id == routeId }
+        val matchesSelector = route?.matchesSelector(selector)
+        trace.log("Service route lookup present=${route != null} enabled=${route?.isEnabled} " +
+            "matchesSelector=$matchesSelector routes=${routes.size}")
+        check(route != null && route.isEnabled && matchesSelector == true) {
+            "The Cast device is no longer available. Open Cast to TV to try again."
+        }
         name = route.name
         device = route.extras?.let(CastDevice::getFromBundle)
+        manager.addSessionManagerListener(sessionListener, CastSession::class.java)
+        listening = true
         selected = true
+        trace.log("Calling MediaRouter.selectRoute")
         router.selectRoute(route)
+        trace.log("MediaRouter.selectRoute returned selectedRoute=${router.selectedRoute.id == routeId}")
         val ready = withTimeoutOrNull(25_000) {
             // Selection is reported to Cast asynchronously by MediaRouter.
             delay(250)
-            while (!connected && router.selectedRoute.id == routeId) delay(250)
+            while (!connected && startError == null) delay(250)
             connected
         }
-        check(ready == true) { "Could not connect to $name. Check that it is on the same Wi-Fi and try again." }
+        trace.log("Cast connection connected=${ready == true} startError=$startError timedOut=${ready == null} " +
+            "selectedRoute=${router.selectedRoute.id == routeId} present=${router.routes.any { it.id == routeId }}")
+        check(ready == true) {
+            val code = startError?.let { " (Cast error $it)" }.orEmpty()
+            "Could not connect to $name$code. Check that it is on the same Wi-Fi and try again."
+        }
     }
 
     suspend fun load(url: String, mime: String, title: String, startSeconds: Long) {
@@ -98,7 +140,12 @@ internal class GoogleCastSession(context: Context, private val sdk: CastContext,
             .setAutoplay(true).setCurrentTime(startSeconds * 1000).build()
         check(withTimeoutOrNull(30_000) {
             suspendCancellableCoroutine { continuation ->
-                receiver.load(request).setResultCallback { continuation.resume(it.status.isSuccess) }
+                val pending = receiver.load(request)
+                trace.markLoadSent()
+                pending.setResultCallback {
+                    trace.log("Movie load result status=${it.status.statusCode} success=${it.status.isSuccess}")
+                    continuation.resume(it.status.isSuccess)
+                }
             }
         } == true) { CAST_MEDIA_ERROR }
     }
@@ -136,9 +183,13 @@ internal class GoogleCastSession(context: Context, private val sdk: CastContext,
     }
 
     fun close() {
-        if (!selected || router.selectedRoute.id != routeId) return
-        val remoteContent = client?.mediaInfo?.contentId
-        manager.endCurrentSession(remoteContent == null || contentId == remoteContent)
-        if (router.selectedRoute.id == routeId) router.unselect(MediaRouter.UNSELECT_REASON_STOPPED)
+        try {
+            if (!selected || router.selectedRoute.id != routeId) return
+            val remoteContent = client?.mediaInfo?.contentId
+            manager.endCurrentSession(remoteContent == null || contentId == remoteContent)
+            if (router.selectedRoute.id == routeId) router.unselect(MediaRouter.UNSELECT_REASON_STOPPED)
+        } finally {
+            if (listening) manager.removeSessionManagerListener(sessionListener, CastSession::class.java)
+        }
     }
 }

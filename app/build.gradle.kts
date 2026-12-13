@@ -14,8 +14,8 @@ android {
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Version code 5 shipped with both Room v3 and v4. Keep data-compatible updates monotonic.
-        versionCode = 7
-        versionName = "0.4.2"
+        versionCode = 8
+        versionName = "0.4.3"
 
     }
     buildFeatures {

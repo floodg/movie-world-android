@@ -111,7 +111,7 @@ class RedesignUiTest {
         compose.setContent {
             MovieWorldTheme {
                 DetailContent(DetailUiState(movie, details, false, resume = 0, similar = emptyList()), false, CastState(), null,
-                    {}, {}, {}, {}, {}, {}, onCastToTv = { _, _ -> })
+                    {}, {}, {}, {}, {}, {}, onCastToTv = { _, _, _ -> })
             }
         }
         compose.onNodeWithText("Play on TV").assertIsDisplayed()
