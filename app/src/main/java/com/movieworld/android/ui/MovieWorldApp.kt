@@ -54,6 +54,10 @@ import androidx.navigation.compose.rememberNavController
 import com.movieworld.android.Playback
 import com.movieworld.android.PlaybackDestination
 import com.movieworld.android.HomeSync
+import com.movieworld.android.CatalogueSync
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.movieworld.android.ui.player.DevicePlayer
 import com.movieworld.android.ui.player.DevicePlayerPresentation
 import com.movieworld.android.ui.components.AppIcons
@@ -129,6 +133,18 @@ fun MovieWorldApp(graph: AppGraph) {
                 graph.home.refresh()
                 Playback.observePc(context)
                 delay(3000)
+            }
+        }
+    }
+    LaunchedEffect(lifecycleOwner, graph) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            graph.home.state.map { it.catalogueAddress }.distinctUntilChanged().collectLatest { address ->
+                if (address != null) {
+                    while (isActive) {
+                        val connected = CatalogueSync.refresh(graph.home, graph.catalogue, address)
+                        delay(if (connected) 500 else 15_000)
+                    }
+                }
             }
         }
     }

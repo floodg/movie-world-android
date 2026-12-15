@@ -25,6 +25,7 @@ data class HomeConnectionState(
     val address: String? = null,
     val tvAvailable: Boolean = false,
     val candidates: List<HomePc> = emptyList(),
+    val catalogueAddress: String? = null,
 ) {
     val destination get() = defaultDestination(wifi && tvAvailable)
     val message get() = when {
@@ -32,6 +33,7 @@ data class HomeConnectionState(
         searching -> "Checking home connection…"
         address != null && tvAvailable -> "Home PC connected · TV ready"
         address != null -> "Home PC connected · play on this device"
+        catalogueAddress != null -> "Home PC connected · catalogue sync"
         candidates.size > 1 -> "Choose your home PC below"
         else -> "PC unavailable · play on this device"
     }
@@ -97,23 +99,26 @@ class HomeConnection private constructor(context: Context) {
             val saved = prefs.getString("pc-server", "").orEmpty()
             val candidates = coroutineScope {
                 val discovery = async { discover(net.network) }
-                val known = saved.takeIf { it.isNotBlank() && verified(net, it) }
+                val known = saved.takeIf { it.isNotBlank() }?.let { reachable(net, it) }
                 if (known != null) {
                     discovery.cancelAndJoin()
-                    listOf(HomePc(prefs.getString("pc-name", "Home PC").orEmpty(), known))
-                } else discovery.await().filter {
+                    listOf(HomePc(prefs.getString("pc-name", "Home PC").orEmpty(), saved) to known)
+                } else discovery.await().mapNotNull { pc ->
                     currentCoroutineContext().ensureActive()
-                    verified(net, it.address)
-                }.distinctBy { it.address }
+                    reachable(net, pc.address)?.let { pc to it }
+                }.distinctBy { it.first.address }
             }
             val preferredName = prefs.getString("pc-name", null)
-            val selected = candidates.firstOrNull { it.name == preferredName } ?: candidates.singleOrNull()
+            val selected = candidates.firstOrNull { it.first.name == preferredName } ?: candidates.singleOrNull()
+            val (pc, capabilities) = selected ?: (null to null)
             val tv = tvConnection.state.value.renderer != null
             currentCoroutineContext().ensureActive()
             if (generation == revision) {
-                if (selected != null) prefs.edit().putString("pc-server", selected.address).putString("pc-name", selected.name).apply()
-                mutableState.value = HomeConnectionState(wifi = true, address = selected?.address,
-                    tvAvailable = tv, candidates = candidates)
+                if (pc != null) prefs.edit().putString("pc-server", pc.address).putString("pc-name", pc.name).apply()
+                mutableState.value = HomeConnectionState(wifi = true,
+                    address = pc?.address?.takeIf { capabilities?.playback == true },
+                    tvAvailable = tv, candidates = candidates.map { it.first },
+                    catalogueAddress = pc?.address?.takeIf { capabilities?.catalogue == true })
             }
         } } catch (_: TimeoutCancellationException) {
             if (generation == revision) mutableState.value = HomeConnectionState(wifi = wifiPresent(), tvAvailable = tvConnection.state.value.renderer != null)
@@ -128,9 +133,9 @@ class HomeConnection private constructor(context: Context) {
         }
     } }
 
-    private fun verified(net: TvNetwork, address: String): Boolean = try {
-        PcPlayback(net, address).check(timeout = 800); true
-    } catch (_: Exception) { false }
+    private fun reachable(net: TvNetwork, address: String, timeout: Int = 800): PcCapabilities? = try {
+        PcPlayback(net, address).capabilities(timeout).takeIf { it.playback || it.catalogue }
+    } catch (_: Exception) { null }
 
     @Suppress("DEPRECATION")
     private suspend fun discover(network: Network): List<HomePc> = coroutineScope {
@@ -185,8 +190,17 @@ class HomeConnection private constructor(context: Context) {
         return PcPlayback(TvNetwork(app), address)
     }
 
+    internal fun catalogueClient(address: String): PcPlayback {
+        check(state.value.catalogueAddress == address && wifiPresent()) { "Home PC unavailable." }
+        return PcPlayback(TvNetwork(app), address)
+    }
+
     suspend fun choose(pc: HomePc) {
-        withContext(Dispatchers.IO) { PcPlayback(TvNetwork(app), pc.address).check() }
+        withContext(Dispatchers.IO) {
+            check(reachable(TvNetwork(app), pc.address, timeout = 3000) != null) {
+                "The Home PC did not respond with playback or catalogue sync."
+            }
+        }
         prefs.edit().putString("pc-server", pc.address).putString("pc-name", pc.name).putBoolean("pc-disabled", false).apply()
         refresh(force = true)
     }

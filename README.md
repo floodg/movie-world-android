@@ -26,6 +26,8 @@ A standalone Kotlin and Jetpack Compose movie catalogue for Android, with a bund
 
 The catalogue is included at app/src/main/assets/movie-world.sqlite. The app reads an on-device copy and keeps favourites and watch progress in a separate Room database. Posters and backdrops are fetched with Coil and cached on disk; without internet they fall back to a placeholder tile.
 
+When the Home PC has Google Docs catalogue updates enabled, Android waits over Wi-Fi for the PC to publish a completed import with TMDB posters. Android saves all pages of a published update together and can catch up when reopened on the home network. **Recently Added** on Home shows the newest synced imports first and stays available offline.
+
 ## Personal data sync
 
 Connect Telegram in TV settings. My List, resume positions, completion status and watch history remain in Room/SQLite locally and sync as labelled JSON files in Saved Messages. Android works with the PC off. Devices using the same Telegram account merge changes, including removals and playback resets. The catalogue, credentials, sessions, downloads and TV settings are excluded.

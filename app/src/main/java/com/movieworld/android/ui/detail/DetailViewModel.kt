@@ -3,6 +3,7 @@ package com.movieworld.android.ui.detail
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.movieworld.android.Movie
+import com.movieworld.android.Catalogue
 import com.movieworld.android.MovieDetails
 import com.movieworld.android.Playback
 import com.movieworld.android.PlaybackDatabase
@@ -37,11 +38,13 @@ class DetailViewModel(private val graph: AppGraph, val movieId: String) : ViewMo
 
     init {
         viewModelScope.launch {
-            val movie = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.movie(movieId) } }
-            val details = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.details(movieId) } }
-            mutableState.update { it.copy(movie = movie, details = details, loading = false) }
-            val similar = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.similar(movieId, 18) } }
-            mutableState.update { it.copy(similar = similar.orEmpty()) }
+            Catalogue.revision.collectLatest {
+                val movie = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.movie(movieId) } }
+                val details = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.details(movieId) } }
+                mutableState.update { it.copy(movie = movie, details = details, loading = false) }
+                val similar = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.similar(movieId, 18) } }
+                mutableState.update { it.copy(similar = similar.orEmpty()) }
+            }
         }
         viewModelScope.launch {
             Playback.revision.collectLatest {

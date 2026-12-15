@@ -223,9 +223,9 @@ fun TvSettingsScreen(onBack: () -> Unit) {
             }
             item(key = "pc") {
                 SettingsCard(title = "Home PC", icon = AppIcons.Tv,
-                    connected = connection.address != null, status = connection.message) {
+                    connected = connection.address != null || connection.catalogueAddress != null, status = connection.message) {
                     Text("On Wi-Fi, Movie World finds your home PC automatically. Play uses this network's saved TV when it is available and prefers a saved movie on the PC. Without a reachable saved TV, Play opens the video on this device.")
-                    connection.address?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    (connection.address ?: connection.catalogueAddress)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     SecondaryButton("Find home PC", enabled = !busy && !connection.searching, modifier = Modifier.fillMaxWidth(), onClick = {
                         home.enableDiscovery()
                     })
@@ -248,7 +248,7 @@ fun TvSettingsScreen(onBack: () -> Unit) {
                                 pcSaved = value
                             }
                         })
-                    if (connection.address != null || pcSaved.isNotBlank()) TextButton(enabled = !busy && !playback.active, onClick = {
+                    if (connection.address != null || connection.catalogueAddress != null || pcSaved.isNotBlank()) TextButton(enabled = !busy && !playback.active, onClick = {
                         home.usePhoneOnly()
                         pcSaved = ""
                         pcAddress = ""
