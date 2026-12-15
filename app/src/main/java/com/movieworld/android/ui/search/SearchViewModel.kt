@@ -3,6 +3,7 @@ package com.movieworld.android.ui.search
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.movieworld.android.Actor
+import com.movieworld.android.Catalogue
 import com.movieworld.android.Genre
 import com.movieworld.android.Movie
 import com.movieworld.android.ui.AppGraph
@@ -13,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,9 +45,13 @@ class SearchViewModel(private val graph: AppGraph, initialActor: String? = null)
 
     init {
         viewModelScope.launch {
-            val genres = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.genres() } }.orEmpty()
-            val bounds = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.yearRange() } }
-            mutableState.update { it.copy(genres = genres, yearBounds = bounds ?: it.yearBounds) }
+            val initialRevision = Catalogue.revision.value
+            Catalogue.revision.collectLatest { revision ->
+                val genres = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.genres() } }.orEmpty()
+                val bounds = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.yearRange() } }
+                mutableState.update { it.copy(genres = genres, yearBounds = bounds ?: it.yearBounds) }
+                if (revision != initialRevision) runSearch(debounce = false)
+            }
         }
         if (initialActor == null) {
             runSearch(debounce = false)

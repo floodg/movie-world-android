@@ -111,7 +111,7 @@ class RedesignUiTest {
         compose.setContent {
             MovieWorldTheme {
                 DetailContent(DetailUiState(movie, details, false, resume = 0, similar = emptyList()), false, CastState(), null,
-                    {}, {}, {}, {}, {}, {})
+                    {}, {}, {}, {}, {}, {}, onCastToTv = { _, _, _, _ -> })
             }
         }
         compose.onNodeWithText("Play on TV").assertIsDisplayed()
@@ -122,6 +122,8 @@ class RedesignUiTest {
         compose.onNodeWithText("More options").performScrollTo().performClick()
         compose.onNodeWithText("Telegram").assertDoesNotExist()
         compose.onNodeWithText("Actor One").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Cast to TV").performScrollTo().performClick()
+        compose.onNodeWithText("Cast to TV").assertIsDisplayed()
     }
 
     @Test fun detailResumeLabelAndStartOver() {

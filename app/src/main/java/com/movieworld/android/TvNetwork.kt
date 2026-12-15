@@ -11,15 +11,21 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 
-data class Renderer(val name: String, val id: String, val description: String, val control: String, val service: String)
+data class Renderer(val name: String, val id: String, val description: String, val control: String, val service: String,
+    val renderingControl: RenderingControl? = null)
+data class RenderingControl(val service: String, val control: String, val description: String)
 data class TvPosition(val seconds: Long, val duration: Long, val state: String)
 
-class TvNetwork(context: Context) {
+internal fun currentWifiNetwork(connectivity: ConnectivityManager): Network? {
+    fun isWifi(network: Network) = connectivity.getNetworkCapabilities(network)
+        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    return connectivity.activeNetwork?.takeIf(::isWifi) ?: connectivity.allNetworks.firstOrNull(::isWifi)
+}
+
+class TvNetwork(context: Context, selectedNetwork: Network? = null) {
     internal val appContext = context.applicationContext
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    val network: Network = connectivity.allNetworks.firstOrNull {
-        connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-    } ?: error("Connect the phone and TV to the same Wi-Fi network.")
+    val network: Network = selectedNetwork ?: currentWifiNetwork(connectivity) ?: error("Connect the phone and TV to the same Wi-Fi network.")
     val address: InetAddress = connectivity.getLinkProperties(network)?.linkAddresses
         ?.map { it.address }?.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
         ?: error("Wi-Fi does not have a local IPv4 address.")
@@ -69,19 +75,26 @@ class TvNetwork(context: Context) {
     }
 
     fun renderer(description: String, timeout: Int = 6000): Renderer {
-        val document = xml(http(description, timeout = timeout))
-        val service = document.getElementsByTagNameNS("*", "service").let { nodes ->
-            (0 until nodes.length).map { nodes.item(it) as Element }
-                .firstOrNull { it.text("serviceType").startsWith("urn:schemas-upnp-org:service:AVTransport:") }
-        } ?: error("This TV does not advertise DLNA remote playback.")
-        val base = document.text("URLBase").ifBlank { description }
-        val control = URL(URL(base), service.text("controlURL")).toString()
-        validate(control)
-        return Renderer(document.text("friendlyName").ifBlank { "TV" },
-            document.text("UDN").ifBlank { description }, description, control, service.text("serviceType"))
+        return parseRenderer(xml(http(description, timeout = timeout)), description) { validate(it) }
     }
 
-    fun discover(): List<Renderer> {
+    internal fun volumeControl(tv: Renderer): VolumeControl? {
+        val service = tv.renderingControl ?: return null
+        val range = volumeRange(xml(http(service.description, timeout = 2500))) ?: return null
+        fun volumeAction(name: String, args: Map<String, String> = emptyMap()): Element =
+            xml(http(service.control, "\"${service.service}#$name\"",
+                soapBody(service.service, name, mapOf("Channel" to "Master") + args), timeout = 2500))
+        return object : VolumeControl {
+            override val range = range
+            override suspend fun read(): Int = volumeAction("GetVolume").text("CurrentVolume").toInt()
+            override suspend fun write(value: Int) {
+                require(value in range.minimum..range.maximum)
+                volumeAction("SetVolume", mapOf("DesiredVolume" to value.toString()))
+            }
+        }
+    }
+
+    fun discover(rendererId: String? = null): List<Renderer> {
         val lock = wifi.createMulticastLock("movie-world-discovery").apply { setReferenceCounted(false); acquire() }
         try {
             val locations = linkedSetOf<String>()
@@ -100,27 +113,25 @@ class TvNetwork(context: Context) {
                     try {
                         val packet = DatagramPacket(ByteArray(16_384), 16_384)
                         socket.receive(packet)
-                        String(packet.data, 0, packet.length).lineSequence().forEach { line ->
-                            if (line.substringBefore(':').equals("location", true))
-                                locations += line.substringAfter(':').trim()
-                        }
+                        val headers = String(packet.data, 0, packet.length).lineSequence()
+                            .filter { ':' in it }.associate {
+                                it.substringBefore(':').trim().lowercase(java.util.Locale.ROOT) to it.substringAfter(':').trim()
+                            }
+                        if (rendererId == null || headers["usn"]?.substringBefore("::") == rendererId)
+                            headers["location"]?.let { locations += it }
                     } catch (_: SocketTimeoutException) { }
                 }
             }
             return locations.take(24).mapNotNull {
-                try { renderer(it) } catch (_: Exception) { null }
+                try { renderer(it, timeout = if (rendererId == null) 6000 else 1000)
+                    .takeIf { tv -> rendererId == null || tv.id == rendererId } } catch (_: Exception) { null }
             }.distinctBy { it.id }
         } finally { lock.release() }
     }
 
     fun action(tv: Renderer, name: String, args: Map<String, String> = emptyMap()): Element {
-        val params = (mapOf("InstanceID" to "0") + args).entries.joinToString("") {
-            "<${it.key}>${escapeXml(it.value)}</${it.key}>"
-        }
         return xml(http(tv.control, "\"${tv.service}#$name\"",
-            """<?xml version="1.0" encoding="utf-8"?>
-               <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-               <s:Body><u:$name xmlns:u="${tv.service}">$params</u:$name></s:Body></s:Envelope>"""))
+            soapBody(tv.service, name, args)))
     }
 
     fun play(tv: Renderer, url: String, title: String, mime: String, subtitleUrl: String? = null) {
@@ -145,6 +156,54 @@ class TvNetwork(context: Context) {
     fun seek(tv: Renderer, seconds: Long) {
         action(tv, "Seek", mapOf("Unit" to "REL_TIME", "Target" to formatTime(seconds)))
     }
+
+    fun mediaUri(tv: Renderer): String = action(tv, "GetMediaInfo").text("CurrentURI")
+}
+
+internal fun soapBody(service: String, name: String, args: Map<String, String>): String {
+    val params = (mapOf("InstanceID" to "0") + args).entries.joinToString("") {
+        "<${it.key}>${escapeXml(it.value)}</${it.key}>"
+    }
+    return """<?xml version="1.0" encoding="utf-8"?>
+        <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+        <s:Body><u:$name xmlns:u="${escapeXml(service)}">$params</u:$name></s:Body></s:Envelope>"""
+}
+
+internal fun parseRenderer(document: Element, description: String, validate: (String) -> Unit): Renderer {
+    val service = document.getElementsByTagNameNS("*", "service").let { nodes ->
+        (0 until nodes.length).map { nodes.item(it) as Element }
+            .firstOrNull { it.text("serviceType").startsWith("urn:schemas-upnp-org:service:AVTransport:") }
+    } ?: error("This TV does not advertise DLNA remote playback.")
+    val base = URL(document.text("URLBase").ifBlank { description })
+    val control = URL(base, service.text("controlURL")).toString().also(validate)
+    // RenderingControl must belong to the same device as AVTransport, not an embedded sibling.
+    val siblings = service.parentNode.childNodes
+    val rendering = (0 until siblings.length).mapNotNull { siblings.item(it) as? Element }
+        .firstOrNull { it.text("serviceType").startsWith("urn:schemas-upnp-org:service:RenderingControl:") }
+        ?.let {
+            // Optional volume support must never break discovery or transport playback.
+            runCatching {
+                require(it.text("controlURL").isNotBlank() && it.text("SCPDURL").isNotBlank())
+                RenderingControl(it.text("serviceType"), URL(base, it.text("controlURL")).toString().also(validate),
+                    URL(base, it.text("SCPDURL")).toString().also(validate))
+            }.getOrNull()
+        }
+    val device = service.parentNode.parentNode as Element
+    return Renderer(device.text("friendlyName").ifBlank { "TV" }, device.text("UDN").ifBlank { description },
+        description, control, service.text("serviceType"), rendering)
+}
+
+internal fun volumeRange(document: Element): VolumeRange? {
+    val actions = document.getElementsByTagNameNS("*", "action")
+    val names = (0 until actions.length).map { (actions.item(it) as Element).text("name") }.toSet()
+    if (!names.containsAll(setOf("GetVolume", "SetVolume"))) return null
+    val variables = document.getElementsByTagNameNS("*", "stateVariable")
+    val volume = (0 until variables.length).map { variables.item(it) as Element }
+        .firstOrNull { it.text("name") == "Volume" } ?: return null
+    val minimum = volume.text("minimum").toIntOrNull() ?: return null
+    val maximum = volume.text("maximum").toIntOrNull() ?: return null
+    val step = volume.text("step").let { if (it.isBlank()) 1 else it.toIntOrNull() ?: return null }
+    return runCatching { VolumeRange(minimum, maximum, step) }.getOrNull()
 }
 
 internal fun xml(value: String): Element {

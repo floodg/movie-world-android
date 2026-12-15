@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.Inet4Address
@@ -24,13 +25,15 @@ data class HomeConnectionState(
     val address: String? = null,
     val tvAvailable: Boolean = false,
     val candidates: List<HomePc> = emptyList(),
+    val catalogueAddress: String? = null,
 ) {
-    val destination get() = defaultDestination(address != null, tvAvailable)
+    val destination get() = defaultDestination(wifi && tvAvailable)
     val message get() = when {
         !wifi -> "Away · play on this device"
         searching -> "Checking home connection…"
         address != null && tvAvailable -> "Home PC connected · TV ready"
         address != null -> "Home PC connected · play on this device"
+        catalogueAddress != null -> "Home PC connected · catalogue sync"
         candidates.size > 1 -> "Choose your home PC below"
         else -> "PC unavailable · play on this device"
     }
@@ -44,6 +47,7 @@ class HomeConnection private constructor(context: Context) {
     private val nsd = app.getSystemService(NsdManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+    private val tvConnection = TvConnection.get(app)
     private val mutableState = MutableStateFlow(HomeConnectionState())
     val state = mutableState.asStateFlow()
     @Volatile private var generation = 0L
@@ -51,6 +55,11 @@ class HomeConnection private constructor(context: Context) {
     private var refreshJob: Job? = null
 
     init {
+        scope.launch {
+            tvConnection.state.collect { tv ->
+                mutableState.update { it.copy(tvAvailable = tv.renderer != null) }
+            }
+        }
         connectivity.registerNetworkCallback(NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = changed()
@@ -63,7 +72,7 @@ class HomeConnection private constructor(context: Context) {
     @Synchronized private fun changed() {
         generation++
         checkedAt = 0
-        mutableState.value = HomeConnectionState(wifi = wifiPresent())
+        mutableState.value = HomeConnectionState(wifi = wifiPresent(), tvAvailable = tvConnection.state.value.renderer != null)
         refreshJob?.cancel()
         refreshJob = scope.launch { refresh(force = true) }
     }
@@ -79,9 +88,10 @@ class HomeConnection private constructor(context: Context) {
             mutableState.value = HomeConnectionState()
             return@withLock
         }
+        tvConnection.refresh(force)
         mutableState.value = mutableState.value.copy(wifi = true, searching = true)
         if (prefs.getBoolean("pc-disabled", false)) {
-            mutableState.value = HomeConnectionState(wifi = true)
+            mutableState.value = HomeConnectionState(wifi = true, tvAvailable = tvConnection.state.value.renderer != null)
             return@withLock
         }
         try { withTimeout(5000) {
@@ -89,29 +99,32 @@ class HomeConnection private constructor(context: Context) {
             val saved = prefs.getString("pc-server", "").orEmpty()
             val candidates = coroutineScope {
                 val discovery = async { discover(net.network) }
-                val known = saved.takeIf { it.isNotBlank() && verified(net, it) }
+                val known = saved.takeIf { it.isNotBlank() }?.let { reachable(net, it) }
                 if (known != null) {
                     discovery.cancelAndJoin()
-                    listOf(HomePc(prefs.getString("pc-name", "Home PC").orEmpty(), known))
-                } else discovery.await().filter {
+                    listOf(HomePc(prefs.getString("pc-name", "Home PC").orEmpty(), saved) to known)
+                } else discovery.await().mapNotNull { pc ->
                     currentCoroutineContext().ensureActive()
-                    verified(net, it.address)
-                }.distinctBy { it.address }
+                    reachable(net, pc.address)?.let { pc to it }
+                }.distinctBy { it.first.address }
             }
             val preferredName = prefs.getString("pc-name", null)
-            val selected = candidates.firstOrNull { it.name == preferredName } ?: candidates.singleOrNull()
-            val tv = selected != null && rendererReady(net)
+            val selected = candidates.firstOrNull { it.first.name == preferredName } ?: candidates.singleOrNull()
+            val (pc, capabilities) = selected ?: (null to null)
+            val tv = tvConnection.state.value.renderer != null
             currentCoroutineContext().ensureActive()
             if (generation == revision) {
-                if (selected != null) prefs.edit().putString("pc-server", selected.address).putString("pc-name", selected.name).apply()
-                mutableState.value = HomeConnectionState(wifi = true, address = selected?.address,
-                    tvAvailable = tv, candidates = candidates)
+                if (pc != null) prefs.edit().putString("pc-server", pc.address).putString("pc-name", pc.name).apply()
+                mutableState.value = HomeConnectionState(wifi = true,
+                    address = pc?.address?.takeIf { capabilities?.playback == true },
+                    tvAvailable = tv, candidates = candidates.map { it.first },
+                    catalogueAddress = pc?.address?.takeIf { capabilities?.catalogue == true })
             }
         } } catch (_: TimeoutCancellationException) {
-            if (generation == revision) mutableState.value = HomeConnectionState(wifi = wifiPresent())
+            if (generation == revision) mutableState.value = HomeConnectionState(wifi = wifiPresent(), tvAvailable = tvConnection.state.value.renderer != null)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
-            if (generation == revision) mutableState.value = HomeConnectionState(wifi = wifiPresent())
+            if (generation == revision) mutableState.value = HomeConnectionState(wifi = wifiPresent(), tvAvailable = tvConnection.state.value.renderer != null)
         } finally {
             if (generation == revision) {
                 checkedAt = android.os.SystemClock.elapsedRealtime()
@@ -120,15 +133,9 @@ class HomeConnection private constructor(context: Context) {
         }
     } }
 
-    private fun verified(net: TvNetwork, address: String): Boolean = try {
-        PcPlayback(net, address).check(timeout = 800); true
-    } catch (_: Exception) { false }
-
-    private fun rendererReady(net: TvNetwork): Boolean = try {
-        val description = prefs.getString("description", null)
-        val expected = prefs.getString("renderer-id", null)
-        description != null && expected != null && net.renderer(description, timeout = 800).id == expected
-    } catch (_: Exception) { false }
+    private fun reachable(net: TvNetwork, address: String, timeout: Int = 800): PcCapabilities? = try {
+        PcPlayback(net, address).capabilities(timeout).takeIf { it.playback || it.catalogue }
+    } catch (_: Exception) { null }
 
     @Suppress("DEPRECATION")
     private suspend fun discover(network: Network): List<HomePc> = coroutineScope {
@@ -183,8 +190,17 @@ class HomeConnection private constructor(context: Context) {
         return PcPlayback(TvNetwork(app), address)
     }
 
+    internal fun catalogueClient(address: String): PcPlayback {
+        check(state.value.catalogueAddress == address && wifiPresent()) { "Home PC unavailable." }
+        return PcPlayback(TvNetwork(app), address)
+    }
+
     suspend fun choose(pc: HomePc) {
-        withContext(Dispatchers.IO) { PcPlayback(TvNetwork(app), pc.address).check() }
+        withContext(Dispatchers.IO) {
+            check(reachable(TvNetwork(app), pc.address, timeout = 3000) != null) {
+                "The Home PC did not respond with playback or catalogue sync."
+            }
+        }
         prefs.edit().putString("pc-server", pc.address).putString("pc-name", pc.name).putBoolean("pc-disabled", false).apply()
         refresh(force = true)
     }

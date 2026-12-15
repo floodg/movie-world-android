@@ -68,4 +68,44 @@ class PlaybackProtocolTest {
             fail("Document types must be rejected")
         } catch (_: IllegalArgumentException) { }
     }
+
+    @Test fun castPreflightAndRangeRequestsRequireTheMovieUrl() {
+        val movie = File.createTempFile("movie-world-cast", ".mp4")
+        movie.writeBytes(byteArrayOf(1, 2, 3))
+        try {
+            MediaServer(InetAddress.getLoopbackAddress(), movie, "video/mp4", castCors = true).use { server ->
+                fun request(method: String, address: String = server.url, verify: (HttpURLConnection) -> Unit) {
+                    val connection = (URL(address).openConnection() as HttpURLConnection).apply {
+                        requestMethod = method
+                        setRequestProperty("Origin", "https://receiver.example")
+                        if (method == "GET") setRequestProperty("Range", "bytes=1-2")
+                        if (method == "OPTIONS") {
+                            setRequestProperty("Access-Control-Request-Method", "GET")
+                            setRequestProperty("Access-Control-Request-Headers", "range")
+                            setRequestProperty("Access-Control-Request-Private-Network", "true")
+                        }
+                        connectTimeout = 2_000
+                        readTimeout = 2_000
+                    }
+                    try { verify(connection) } finally { connection.disconnect() }
+                }
+                request("OPTIONS") {
+                    assertEquals(204, it.responseCode)
+                    assertEquals("*", it.getHeaderField("Access-Control-Allow-Origin"))
+                    assertEquals("Range", it.getHeaderField("Access-Control-Allow-Headers"))
+                    assertEquals("true", it.getHeaderField("Access-Control-Allow-Private-Network"))
+                }
+                request("GET") {
+                    assertEquals(206, it.responseCode)
+                    assertEquals("*", it.getHeaderField("Access-Control-Allow-Origin"))
+                    assertEquals("bytes 1-2/3", it.getHeaderField("Content-Range"))
+                    assertArrayEquals(byteArrayOf(2, 3), it.inputStream.readBytes())
+                }
+                request("OPTIONS", "${server.url}/missing") {
+                    assertEquals(404, it.responseCode)
+                    assertNull(it.getHeaderField("Access-Control-Allow-Origin"))
+                }
+            }
+        } finally { movie.delete() }
+    }
 }

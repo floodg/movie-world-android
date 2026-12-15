@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 data class Actor(val id: String, val name: String, val movieCount: Int)
 
@@ -15,6 +17,7 @@ data class MovieDetails(
     val backdrop: String?,
     val genres: List<String>,
     val cast: List<String>,
+    val runtimeMinutes: Int? = null,
 )
 data class Featured(val movie: Movie, val backdrop: String?, val telegram: String?, val genres: List<String>)
 
@@ -26,7 +29,7 @@ class Catalogue(private val context: Context) {
     )"""
     private val rank = "m.imdb_rating IS NULL, m.imdb_rating DESC, m.imdb_votes DESC, $title COLLATE NOCASE, m.id"
 
-    private fun <T> read(block: (SQLiteDatabase) -> T): T {
+    private fun catalogueFile(): File = synchronized(installLock) {
         val file = File(context.filesDir, "catalogue-v1.sqlite")
         if (!file.exists()) {
             val pending = File.createTempFile("catalogue-", ".tmp", context.filesDir)
@@ -39,7 +42,32 @@ class Catalogue(private val context: Context) {
                 pending.delete()
             }
         }
-        return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use(block)
+        file
+    }
+
+    private fun <T> read(block: (SQLiteDatabase) -> T): T =
+        SQLiteDatabase.openDatabase(catalogueFile().path, null, SQLiteDatabase.OPEN_READONLY).use(block)
+
+    internal fun cursor(): CatalogueCursor = read { db ->
+        if (db.hasCatalogueAdditions()) readCatalogueCursor(db) else CatalogueCursor()
+    }
+
+    internal fun stageFile(): File = File.createTempFile("catalogue-release-", ".jsonl", context.cacheDir)
+
+    internal fun apply(cursor: CatalogueCursor, release: CatalogueCursor, staged: File) {
+        SQLiteDatabase.openDatabase(catalogueFile().path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            applyCatalogueRelease(db, cursor, release, staged)
+        }
+        if (staged.length() > 0) revisionState.value += 1
+    }
+
+    fun recentlyAdded(limit: Int): List<Movie> = read { db ->
+        if (!db.hasCatalogueAdditions()) return@read emptyList()
+        db.rawQuery(
+            """SELECT $columns FROM movies m JOIN catalogue_additions a ON a.movie_id = m.id
+               WHERE $visible ORDER BY a.added_at DESC, a.movie_id DESC LIMIT ?""",
+            arrayOf(limit.toString()),
+        ).movies()
     }
 
     internal fun subtitleIdentity(id: String): SubtitleIdentity? = read { db ->
@@ -228,7 +256,7 @@ class Catalogue(private val context: Context) {
             buildList { while (rows.moveToNext()) add(rows.getString(0)) }
         }
         db.rawQuery(
-            "SELECT m.overview, m.telegram_url, m.backdrop_url FROM movies m WHERE m.id = ? AND $visible",
+            "SELECT m.overview, m.telegram_url, m.backdrop_url, m.runtime_minutes FROM movies m WHERE m.id = ? AND $visible",
             arrayOf(id)
         ).use { rows ->
             if (!rows.moveToFirst()) return@read null
@@ -238,7 +266,14 @@ class Catalogue(private val context: Context) {
                          WHERE mg.movie_id = ? AND g.name <> 'Adult' ORDER BY g.name"""),
                 names("""SELECT a.name FROM movie_actors ma JOIN actors a ON a.id = ma.actor_id
                          WHERE ma.movie_id = ? ORDER BY ma.billing_order, a.name LIMIT 12"""),
+                runtimeMinutes = if (rows.isNull(3)) null else rows.getInt(3).takeIf { it > 0 },
             )
         }
+    }
+
+    companion object {
+        private val installLock = Any()
+        private val revisionState = MutableStateFlow(0L)
+        val revision = revisionState.asStateFlow()
     }
 }

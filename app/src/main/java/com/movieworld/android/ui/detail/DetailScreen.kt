@@ -86,7 +86,8 @@ import com.movieworld.android.ui.theme.ScrimStrong
 import com.movieworld.android.ui.theme.ScrimTransparent
 
 @Composable
-fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, contentPadding: PaddingValues, onActor: (String) -> Unit = {}) {
+fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, contentPadding: PaddingValues,
+    onActor: (String) -> Unit = {}, onFindOtherTvs: (() -> Unit)? = null) {
     val graph = LocalAppGraph.current
     val viewModel: DetailViewModel = viewModel(key = "detail-$movieId") { DetailViewModel(graph, movieId) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -137,6 +138,15 @@ fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, 
         onPlayTv = {
             state.movie?.let { Playback.start(context, it, state.details?.telegram, false, destination = PlaybackDestination.TV) }
         },
+        onCastToTv = { route, restart, attempt, deviceId ->
+            val movie = state.movie ?: return@DetailContent
+            try {
+                Playback.start(context, movie, state.details?.telegram, restart,
+                    destination = PlaybackDestination.GOOGLE_CAST, castRoute = route, castAttempt = attempt,
+                    castDeviceId = deviceId)
+                error = null
+            } catch (failure: Exception) { error = failure.message ?: "Cannot start casting" }
+        },
         onPlayPc = {
             val movie = state.movie ?: return@DetailContent
             try {
@@ -146,6 +156,7 @@ fun DetailScreen(movieId: String, onBack: () -> Unit, onOpen: (String) -> Unit, 
         },
         onPlayLocal = { restart -> pickerRestart = restart; picker.launch(arrayOf("video/*")) },
         onOpenTelegram = graph.openTelegram,
+        onFindOtherTvs = onFindOtherTvs,
         contentPadding = contentPadding,
     )
 }
@@ -171,14 +182,28 @@ fun DetailContent(
     destination: PlaybackDestination = PlaybackDestination.TV,
     onPlayDevice: () -> Unit = {},
     onPlayTv: () -> Unit = {},
+    onCastToTv: ((String, Boolean, String, String?) -> Unit)? = null,
+    onFindOtherTvs: (() -> Unit)? = null,
 ) {
     val movie = state.movie
     val details = state.details
+    val downloads = movie?.let { com.movieworld.android.ui.components.rememberDownloadStatus(it) }
+        ?: com.movieworld.android.DownloadStatus()
     val window = windowSize()
     val backdropHeight = if (window.isLandscape) window.height * 0.7f else window.width * 0.62f + 60.dp
     var subtitleBusy by remember(movie?.id) { mutableStateOf(false) }
     var optionsExpanded by rememberSaveable(movie?.id) { mutableStateOf(false) }
     var localChoice by rememberSaveable { mutableStateOf(false) }
+    var showCastPicker by rememberSaveable(movie?.id) { mutableStateOf(false) }
+    if (showCastPicker && !cast.active && onCastToTv != null) {
+        val findOtherTvs = onFindOtherTvs?.let { openSettings ->
+            { showCastPicker = false; openSettings() }
+        }
+        CastPicker(state.resume, onDismiss = { showCastPicker = false }, onFindOtherTvs = findOtherTvs) { route, restart, attempt, deviceId ->
+            showCastPicker = false
+            onCastToTv(route, restart, attempt, deviceId)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -217,15 +242,27 @@ fun DetailContent(
                 Column(Modifier.padding(horizontal = Dimens.screenPadding)) {
                     Text(movie.title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
                     Spacer(Modifier.height(Dimens.sm))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.sm)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalArrangement = Arrangement.spacedBy(Dimens.xs)) {
                         movie.year?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         movie.rating?.let { RatingBadge(it, onDark = false) }
                         if (details != null && details.genres.isNotEmpty()) {
                             Text(details.genres.joinToString(" · "), style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        details?.runtimeMinutes?.takeIf { it > 0 }?.let { minutes ->
+                            val runtime = buildList {
+                                if (minutes >= 60) add("${minutes / 60}h")
+                                if (minutes % 60 > 0) add("${minutes % 60}m")
+                            }.joinToString(" ")
+                            Text(runtime, style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
+            }
+            if (downloads.downloaded) item(key = "downloaded") {
+                com.movieworld.android.ui.components.DownloadBadge(downloads,
+                    Modifier.padding(horizontal = Dimens.screenPadding).padding(top = Dimens.sm))
             }
             item(key = "actions") {
                 val resume = state.resume
@@ -240,13 +277,32 @@ fun DetailContent(
                         )
                         Spacer(Modifier.height(Dimens.md))
                     }
-                    PrimaryButton(
-                        text = if (ownSession) cast.message else playLabel(resume, destination),
-                        onClick = { onPlay(false) }, icon = Icons.Filled.PlayArrow,
-                        enabled = canStart, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(Dimens.md))
                     val link = details?.telegram?.takeIf(::isTelegramLink)
+                    val castButton: @Composable () -> Unit = {
+                        if (onCastToTv != null) {
+                            val casting = ownSession && cast.destination == PlaybackDestination.GOOGLE_CAST && cast.controllable
+                            IconButton(onClick = { showCastPicker = true }, enabled = canStart && link != null) {
+                                Icon(if (casting) AppIcons.CastConnected else AppIcons.Cast, contentDescription = "Cast to TV")
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalAlignment = Alignment.CenterVertically) {
+                        PrimaryButton(
+                            text = if (ownSession) cast.message else playLabel(resume, destination),
+                            onClick = { onPlay(false) }, icon = Icons.Filled.PlayArrow,
+                            enabled = canStart, modifier = Modifier.weight(1f),
+                        )
+                        if (destination == PlaybackDestination.TV) castButton()
+                    }
+                    if (destination != PlaybackDestination.TV) {
+                        Spacer(Modifier.height(Dimens.sm))
+                        Row(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalAlignment = Alignment.CenterVertically) {
+                            SecondaryButton("Play on TV", onClick = onPlayTv,
+                                icon = Icons.Filled.PlayArrow, enabled = canStart)
+                            castButton()
+                        }
+                    }
+                    Spacer(Modifier.height(Dimens.sm))
                     Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow).animateContentSize()) {
                         TextButton(
@@ -267,8 +323,10 @@ fun DetailContent(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.sm), verticalArrangement = Arrangement.spacedBy(Dimens.sm)) {
                                     SecondaryButton("Play on this device", onClick = onPlayDevice,
                                         icon = Icons.Filled.PlayArrow, enabled = canStart)
-                                    SecondaryButton("Play on TV", onClick = onPlayTv,
-                                        icon = Icons.Filled.PlayArrow, enabled = canStart)
+                                    if (destination == PlaybackDestination.TV) {
+                                        SecondaryButton("Play on TV", onClick = onPlayTv,
+                                            icon = Icons.Filled.PlayArrow, enabled = canStart)
+                                    }
                                     if (pcAvailable) SecondaryButton("Play from PC", onClick = onPlayPc,
                                         icon = Icons.Filled.PlayArrow, enabled = canStart)
                                     if (resume >= 15) SecondaryButton("Start over", onClick = { onPlay(true) }, icon = AppIcons.Replay, enabled = canStart)
@@ -336,7 +394,7 @@ fun DetailContent(
     if (localChoice) {
         AlertDialog(
             onDismissRequest = { localChoice = false },
-            title = { Text("Play downloaded video") },
+            title = { com.movieworld.android.VolumeKeyWindow(); Text("Play downloaded video") },
             text = { Text("Choose the video file for this movie, for example one downloaded by Telegram. Resume from ${com.movieworld.android.formatTime(state.resume)} or start over?") },
             confirmButton = { TextButton(onClick = { localChoice = false; onPlayLocal(false) }) { Text("Choose and resume") } },
             dismissButton = { TextButton(onClick = { localChoice = false; onPlayLocal(true) }) { Text("Choose and start over") } },

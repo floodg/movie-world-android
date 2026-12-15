@@ -13,8 +13,9 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 5
-        versionName = "0.4.0"
+        // Version code 5 shipped with both Room v3 and v4. Keep data-compatible updates monotonic.
+        versionCode = 11
+        versionName = "0.4.6"
 
     }
     buildFeatures {
@@ -23,6 +24,7 @@ android {
     }
 }
 dependencies {
+    implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")

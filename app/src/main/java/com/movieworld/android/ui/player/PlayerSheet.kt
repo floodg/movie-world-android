@@ -63,6 +63,7 @@ fun PlayerSheet(
     val target = com.movieworld.android.destinationLabel(state.destination)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, shape = SheetShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        com.movieworld.android.VolumeKeyWindow()
         Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.xl).navigationBarsPadding().padding(bottom = Dimens.xl)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(72.dp).height(108.dp).clip(PosterShape)) {

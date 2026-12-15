@@ -114,6 +114,7 @@ internal fun DevicePlayerWindow(
     onStop: () -> Unit,
 ) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        com.movieworld.android.VolumeKeyWindow()
         val view = LocalView.current
         DisposableEffect(view, state.playing) {
             val window = (view.parent as? DialogWindowProvider)?.window

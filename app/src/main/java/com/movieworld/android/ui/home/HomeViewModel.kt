@@ -3,6 +3,7 @@ package com.movieworld.android.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.movieworld.android.Featured
+import com.movieworld.android.Catalogue
 import com.movieworld.android.Genre
 import com.movieworld.android.Movie
 import com.movieworld.android.Playback
@@ -29,6 +30,7 @@ data class HomeUiState(
     val continuing: List<Continuing>? = null,
     val myList: List<Movie>? = null,
     val topRated: List<Movie>? = null,
+    val recentlyAdded: List<Movie>? = null,
     val genreRows: List<GenreRow> = emptyList(),
     val failed: Boolean = false,
 )
@@ -53,14 +55,17 @@ class HomeViewModel(private val graph: AppGraph) : ViewModel() {
             }
         }
         viewModelScope.launch {
-            val top = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.topRated(ROW_SIZE) } }
-            mutableState.update { it.copy(topRated = top.orEmpty(), failed = top == null) }
-            val genres = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.popularGenres(GENRE_ROWS) } }.orEmpty()
-            mutableState.update { it.copy(genreRows = genres.map { GenreRow(it, null) }) }
-            for (genre in genres) {
-                val movies = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.byGenre(genre.id, ROW_SIZE) } }.orEmpty()
-                mutableState.update { home ->
-                    home.copy(genreRows = home.genreRows.map { if (it.genre.id == genre.id) it.copy(movies = movies) else it })
+            Catalogue.revision.collectLatest {
+                val recent = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.recentlyAdded(ROW_SIZE) } }
+                val top = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.topRated(ROW_SIZE) } }
+                mutableState.update { it.copy(recentlyAdded = recent.orEmpty(), topRated = top.orEmpty(), failed = top == null) }
+                val genres = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.popularGenres(GENRE_ROWS) } }.orEmpty()
+                mutableState.update { it.copy(genreRows = genres.map { GenreRow(it, null) }) }
+                for (genre in genres) {
+                    val movies = withContext(Dispatchers.IO) { catalogueResult { graph.catalogue.byGenre(genre.id, ROW_SIZE) } }.orEmpty()
+                    mutableState.update { home ->
+                        home.copy(genreRows = home.genreRows.map { if (it.genre.id == genre.id) it.copy(movies = movies) else it })
+                    }
                 }
             }
         }

@@ -43,6 +43,7 @@ fun PosterCard(
     width: Dp? = Dimens.posterRowWidth,
     progress: Float? = null,
     showRating: Boolean = false,
+    downloads: com.movieworld.android.DownloadStatus = rememberDownloadStatus(movie),
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -50,6 +51,7 @@ fun PosterCard(
     val description = buildString {
         append(movie.title)
         movie.year?.let { append(", $it") }
+        if (downloads.downloaded) append(", ${downloads.label}")
         progress?.let { append(", ${(it * 100).toInt()} percent watched") }
     }
     Box(
@@ -65,6 +67,7 @@ fun PosterCard(
         if (showRating && movie.rating != null) {
             RatingBadge(movie.rating, Modifier.align(Alignment.TopEnd).padding(6.dp))
         }
+        DownloadBadge(downloads, Modifier.align(Alignment.BottomEnd).padding(6.dp), compact = true)
         if (progress != null) {
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(Color.Black.copy(alpha = 0.5f))) {
                 Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxSize().background(MaterialTheme.colorScheme.primary))

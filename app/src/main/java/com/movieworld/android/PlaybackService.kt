@@ -12,6 +12,8 @@ import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -33,10 +35,11 @@ object Playback {
     internal val mutableState = MutableStateFlow(CastState())
     val state = mutableState.asStateFlow()
     val revision = MutableStateFlow(0L)
+    val volume = VolumeFeedback.state
     @Volatile internal var deviceVisible = false
     internal val pendingDevicePlay = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun start(context: Context, movie: Movie, telegram: String?, restart: Boolean, localUri: String? = null, subtitleUri: String? = null, subtitleDelayMs: Int = 0, fromPc: Boolean = false, destination: PlaybackDestination = PlaybackDestination.AUTO) {
+    fun start(context: Context, movie: Movie, telegram: String?, restart: Boolean, localUri: String? = null, subtitleUri: String? = null, subtitleDelayMs: Int = 0, fromPc: Boolean = false, destination: PlaybackDestination = PlaybackDestination.AUTO, castRoute: String? = null, castAttempt: String? = null, castDeviceId: String? = null) {
         if (state.value.active) return
         val intent = Intent(context, PlaybackService::class.java).apply {
             action = "start"
@@ -49,6 +52,9 @@ object Playback {
             putExtra("subtitle-delay", subtitleDelayMs)
             putExtra("from-pc", fromPc)
             putExtra("destination", destination.name)
+            putExtra("cast-route", castRoute)
+            putExtra("cast-attempt", castAttempt)
+            putExtra("cast-device-id", castDeviceId)
         }
         androidx.core.content.ContextCompat.startForegroundService(context, intent)
     }
@@ -56,8 +62,7 @@ object Playback {
     /** Called while the app is visible; never starts, replaces or downloads a movie. */
     suspend fun observePc(context: Context) {
         if (state.value.active) return
-        val prefs = context.getSharedPreferences("tv", Context.MODE_PRIVATE)
-        val selected = prefs.getString("renderer-id", "").orEmpty()
+        val selected = TvConnection.get(context).state.value.savedId.orEmpty()
         if (HomeConnection.get(context).state.value.address == null || selected.isBlank()) return
         val session = try {
             withContext(Dispatchers.IO) { HomeConnection.get(context).client().activeSession() }
@@ -71,6 +76,16 @@ object Playback {
                 putExtra("movie", session.movieId)
                 putExtra("title", session.title)
             })
+    }
+
+    internal fun adjustVolume(context: Context, session: String, steps: Int) {
+        if (!VolumeFeedback.foreground || state.value.sessionId != session) return
+        context.startService(Intent(context, PlaybackService::class.java).apply {
+            action = "volume"
+            putExtra("session", session)
+            putExtra("steps", steps.coerceIn(-1, 1))
+            putExtra("epoch", VolumeFeedback.epoch.get())
+        })
     }
 
     fun control(context: Context, command: String, seconds: Long = 0) {
@@ -90,7 +105,9 @@ class PlaybackService : Service() {
     private var network: TvNetwork? = null
     private var renderer: Renderer? = null
     private var pcPlayback: PcPlayback? = null
+    @Volatile private var googleCast: GoogleCastSession? = null
     private var wake: PowerManager.WakeLock? = null
+    private var streamingWifi: StreamingWifiLock? = null
     private var source: TelegramSource? = null
     private var currentId = ""
     private var restart = false
@@ -98,6 +115,9 @@ class PlaybackService : Service() {
     private var ownsTransport = false
     private var resumeRecovery = ResumeRecovery()
     private var localVideo: LocalVideoSession? = null
+    private var volumeController: TvVolumeController? = null
+    private var volumeDescription = ""
+    private var volumeRendererId = ""
     private val mutablePlayer = MutableStateFlow<androidx.media3.common.Player?>(null)
     inner class LocalBinder : android.os.Binder() {
         val player get() = mutablePlayer.asStateFlow()
@@ -116,6 +136,12 @@ class PlaybackService : Service() {
             "start", "attach-pc" -> {
                 if (playback?.isActive == true) return START_NOT_STICKY
                 currentId = intent.getStringExtra("movie") ?: return START_NOT_STICKY
+                volumeController?.close()
+                volumeController = null
+                VolumeFeedback.mutableState.value = VolumeState()
+                val volumePrefs = getSharedPreferences("tv", MODE_PRIVATE)
+                volumeDescription = volumePrefs.getString("description", "").orEmpty()
+                volumeRendererId = volumePrefs.getString("renderer-id", "").orEmpty()
                 OperationLog.record(this, "playback", "Playback requested", movieId = currentId)
                 restart = intent.getBooleanExtra("restart", false)
                 stopped = false
@@ -125,7 +151,7 @@ class PlaybackService : Service() {
                 source = null
                 val requested = intent.getStringExtra("destination")?.let { PlaybackDestination.valueOf(it) } ?: PlaybackDestination.TV
                 val initialDestination = if (intent.action == "attach-pc" || intent.getBooleanExtra("from-pc", false)) PlaybackDestination.TV else requested
-                Playback.pendingDevicePlay.set(initialDestination != PlaybackDestination.TV)
+                Playback.pendingDevicePlay.set(initialDestination == PlaybackDestination.AUTO || initialDestination == PlaybackDestination.DEVICE)
                 Playback.mutableState.value = CastState(true, currentId, intent.getStringExtra("title").orEmpty(), "Preparing playback…",
                     destination = initialDestination, sessionId = java.util.UUID.randomUUID().toString())
                 foreground(intent.action != "attach-pc")
@@ -141,7 +167,11 @@ class PlaybackService : Service() {
                                     home.state.value.destination
                                 } else requested
                                 Playback.mutableState.value = Playback.state.value.copy(destination = target)
-                                if (target == PlaybackDestination.DEVICE) playOnDevice(intent) else cast(intent)
+                                when (target) {
+                                    PlaybackDestination.DEVICE -> playOnDevice(intent)
+                                    PlaybackDestination.GOOGLE_CAST -> playGoogleCast(intent)
+                                    else -> cast(intent)
+                                }
                             }
                         }
                     } catch (error: TimeoutCancellationException) {
@@ -153,7 +183,16 @@ class PlaybackService : Service() {
                         update(error.message ?: "Playback failed")
                     } finally {
                         withContext(NonCancellable) {
+                            volumeController?.close()
+                            volumeController = null
+                            VolumeFeedback.mutableState.value = VolumeState()
                             commands.withLock {
+                                googleCast?.let { cast ->
+                                    withContext(Dispatchers.Main.immediate) {
+                                        try { cast.close() } catch (_: Exception) { }
+                                    }
+                                    googleCast = null
+                                }
                                 try { if (ownsTransport) renderer?.let { network?.action(it, "Stop") } } catch (_: Exception) { }
                                 if (stopped) {
                                     try { pcPlayback?.control("stop") } catch (_: Exception) { }
@@ -165,6 +204,8 @@ class PlaybackService : Service() {
                                 network = null
                             }
                             wake?.let { if (it.isHeld) it.release() }
+                            streamingWifi?.close()
+                            streamingWifi = null
                             Playback.mutableState.value = Playback.state.value.copy(active = false, playing = false, controllable = false)
                             stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
@@ -174,11 +215,36 @@ class PlaybackService : Service() {
             }
             "stop" -> {
                 stopped = true
+                volumeController?.close()
                 playback?.cancel()
+            }
+            "volume" -> {
+                val session = intent.getStringExtra("session").orEmpty()
+                val epoch = intent.getLongExtra("epoch", -1)
+                if (volumeCurrent(session, epoch)) {
+                    if (volumeController == null) volumeController = createVolumeController(session)
+                    volumeController?.adjust(intent.getIntExtra("steps", 0), epoch)
+                }
             }
             "pause", "resume", "seek" -> scope.launch {
                 commands.withLock {
                     if (!Playback.state.value.active || !Playback.state.value.controllable) return@withLock
+                    googleCast?.let { cast ->
+                        try {
+                            val seconds = intent.getLongExtra("seconds", 0).coerceAtLeast(0)
+                            val duration = Playback.state.value.duration
+                            require(intent.action != "seek" || duration <= 0 || seconds < duration) {
+                                "Choose a position before the end of the movie."
+                            }
+                            withContext(Dispatchers.Main.immediate) { cast.control(intent.action!!, seconds) }
+                            Playback.mutableState.update { it.copy(warning = null) }
+                        } catch (error: CancellationException) { throw error }
+                        catch (error: Exception) {
+                            Playback.mutableState.update { it.copy(warning = error.message ?: "Cast control failed.") }
+                        }
+                        foreground(false)
+                        return@withLock
+                    }
                     if (localVideo != null) {
                         withContext(Dispatchers.Main.immediate) {
                             localVideo?.player?.let { player ->
@@ -243,6 +309,29 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun volumeCurrent(session: String, epoch: Long): Boolean {
+        val state = Playback.state.value
+        return playback?.isActive == true && VolumeFeedback.foreground && VolumeFeedback.epoch.get() == epoch &&
+            state.active && state.controllable && state.destination == PlaybackDestination.TV && state.sessionId == session
+    }
+
+    private fun createVolumeController(session: String): TvVolumeController {
+        val description = volumeDescription
+        val expectedRenderer = volumeRendererId
+        val directRenderer = renderer
+        val directNetwork = network
+        return TvVolumeController(scope, current = { volumeCurrent(session, it) }, resolve = {
+            check(expectedRenderer.isNotBlank() && description.isNotBlank()) { "The active TV is unavailable." }
+            val net = directNetwork ?: TvNetwork(this)
+            val tv = directRenderer ?: net.renderer(description, timeout = 2500)
+            check(tv.id == expectedRenderer) { "The TV at this address has changed." }
+            net.volumeControl(tv)
+        }, publish = { state ->
+            VolumeFeedback.mutableState.value = state
+            VolumeFeedback.messages.tryEmit(state.error ?: "TV volume ${state.level}")
+        })
+    }
+
     private fun foreground(downloading: Boolean) {
         val pending = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -294,6 +383,10 @@ class PlaybackService : Service() {
         } ?: return@withLock
         Playback.mutableState.value = state
         if (!state.controllable) return@withLock
+        saveProgress(state, flush)
+    }
+
+    private fun saveProgress(state: CastState, flush: Boolean) {
         val db = PlaybackDatabase.get(this).access()
         db.save(PlaybackDatabase.Progress().apply {
             movieId = currentId
@@ -305,6 +398,141 @@ class PlaybackService : Service() {
         })
         Playback.revision.value += 1
         SyncHooks.schedule(if (flush || !state.playing) 0 else 1500)
+    }
+
+    private suspend fun playGoogleCast(intent: Intent) {
+        val attempt = intent.getStringExtra("cast-attempt") ?: java.util.UUID.randomUUID().toString().take(8)
+        val trace = CastTrace(this, attempt, currentId)
+        trace.log("Playback service received Cast request")
+        try {
+            playGoogleCast(intent, trace)
+        } finally {
+            trace.log("Cast playback request ended movieLoadSent=${trace.loadSent}")
+        }
+    }
+
+    private suspend fun playGoogleCast(intent: Intent, trace: CastTrace) {
+        val route = intent.getStringExtra("cast-route") ?: error("Choose a Cast device first.")
+        val address = TvNetwork(this).address
+        val sdk = castContext(this)
+        val identity = CastRouteIdentity(route, intent.getStringExtra("cast-device-id"))
+        val cast = withContext(Dispatchers.Main.immediate) { GoogleCastSession(this@PlaybackService, sdk, identity, trace) }
+        googleCast = cast
+        update("Connecting to Cast device…")
+        foreground(false)
+        withContext(Dispatchers.Main.immediate) { cast.connect() }
+        trace.log("Receiver connected; preparing the movie")
+        val name = cast.name
+        val previous = PlaybackDatabase.get(this).access().find(currentId)
+        val saved = if (!restart && previous != null && !previous.finished &&
+            (previous.duration == 0L || previous.position < previous.duration - 30)) previous.position else 0L
+        Playback.mutableState.update { it.copy(position = saved) }
+        var lastSaved: CastState? = null
+        fun record(status: GoogleCastSession.Status) {
+            val state = Playback.mutableState.updateAndGet {
+                val duration = status.duration.takeIf { seconds -> seconds > 0 } ?: it.duration
+                val position = if (status.finished) maxOf(duration, it.position) else status.position
+                it.copy(position = position, duration = duration, playing = status.playing,
+                    controllable = status.confirmed,
+                    message = when {
+                        status.finished -> "Playback ended"
+                        status.playing -> "Playing on $name"
+                        else -> "Paused on $name"
+                    })
+            }
+            if (state.position != lastSaved?.position || state.duration != lastSaved?.duration ||
+                state.playing != lastSaved?.playing || status.finished) {
+                saveProgress(state, flush = status.finished)
+                if (lastSaved == null) source?.recordMoviePlayback()
+                lastSaved = state
+            }
+        }
+        try {
+            val (file, mime) = coroutineScope {
+                val connection = launch {
+                    var missed = 0
+                    while (true) {
+                        delay(2_000)
+                        val connected = withContext(Dispatchers.Main.immediate) { cast.connected }
+                        missed = if (connected) 0 else missed + 1
+                        check(missed < 5) { "Cast connection to $name was lost. Try again." }
+                    }
+                }
+                try { downloadTvMovie(intent, name) } finally { connection.cancel() }
+            }
+            check(file.length() > 0) { "The video is empty." }
+            streamingWifi = StreamingWifiLock(this)
+            val server = MediaServer(address, file, mime, castCors = true)
+            mediaServer = server
+            update("Starting playback on $name…")
+            foreground(false)
+            withContext(Dispatchers.Main.immediate) { cast.load(server.url, mime, Playback.state.value.title, saved) }
+            val recovery = CastRecovery()
+            var starting = 0
+            while (true) {
+                val sample = withContext(Dispatchers.Main.immediate) { cast.observe() }
+                val status = sample.status
+                check(status?.failed != true) { CAST_MEDIA_ERROR }
+                if (status?.finished == true) {
+                    record(status)
+                    break
+                }
+                if (sample.ended || (lastSaved != null && (sample.replaced || status?.idle == true))) {
+                    update("Stopped")
+                    break
+                }
+                val waitingForFirstStatus = lastSaved == null && !recovery.waiting && sample.connected
+                val result = recovery.observe(android.os.SystemClock.elapsedRealtime(), status != null || waitingForFirstStatus)
+                when (result) {
+                    CastRecovery.Result.INTERRUPTED -> {
+                        trace.log("Cast media status lost; keeping the stream open for reconnection")
+                        Playback.mutableState.update {
+                            it.copy(message = "Reconnecting to $name…", playing = false, controllable = false, warning = null)
+                        }
+                    }
+                    CastRecovery.Result.WAITING -> Unit
+                    CastRecovery.Result.EXPIRED -> error("Cast playback on $name did not reconnect. Try again.")
+                    CastRecovery.Result.AVAILABLE, CastRecovery.Result.RECOVERED -> {
+                        if (result == CastRecovery.Result.RECOVERED) {
+                            trace.log("Cast media status recovered")
+                            update("Buffering on $name…")
+                        }
+                        if (status?.confirmed == true) record(status)
+                        else if (lastSaved == null) check(++starting < 20) { CAST_MEDIA_ERROR }
+                    }
+                }
+                foreground(false)
+                delay(2_000)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                val status = withContext(Dispatchers.Main.immediate) { cast.status() }
+                if (status?.confirmed == true) record(status)
+                if (lastSaved != null) SyncHooks.schedule(0)
+                mediaServer?.close()
+                mediaServer = null
+                source?.releaseMovie(lastSaved != null)
+            }
+        }
+    }
+
+    private suspend fun downloadTvMovie(intent: Intent, receiver: String? = null): Pair<File, String> {
+        val telegram = TelegramSource.get(this).also { source = it; it.start() }
+        val suffix = receiver?.let { " for $it" }.orEmpty()
+        update("Finding movie in Telegram$suffix…")
+        val resolved = telegram.resolve(intent.getStringExtra("telegram") ?: error("Telegram link unavailable"),
+            intent.getStringExtra("title"))
+        telegram.protectMovie(resolved)
+        val movie = telegram.prepare(resolved)
+        update("Downloading movie to phone$suffix…")
+        foreground(true)
+        val file = telegram.download(movie) { bytes, total ->
+            val progress = if (total > 0) "${bytes * 100 / total}%" else "${bytes / (1024 * 1024)} MB"
+            update("Downloading $progress$suffix")
+            foreground(true)
+        }
+        MovieDownloads.remember(this, currentId, file)
+        return file to movie.mime
     }
 
     private suspend fun playOnDevice(intent: Intent) {
@@ -341,6 +569,7 @@ class PlaybackService : Service() {
                     }
                 }
                 check(file.length() > 0) { "The video is empty." }
+                MovieDownloads.remember(this, currentId, file)
                 android.net.Uri.fromFile(file)
             }
             val srt = pcSubtitles(intent)
@@ -382,15 +611,15 @@ class PlaybackService : Service() {
     }
 
     private suspend fun cast(intent: Intent) {
-        val description = getSharedPreferences("tv", MODE_PRIVATE).getString("description", null)
-            ?: error("Choose a TV in TV settings first.")
+        val connection = TvConnection.get(this)
+        val tv = connection.refresh(force = true)
+            ?: error(if (connection.state.value.savedName == null) "Choose a TV in TV settings first."
+                else "Saved TV unavailable. Turn it on and connect to the same Wi-Fi.")
         val net = TvNetwork(this)
         network = net
-        val tv = net.renderer(description)
-        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
-        val expected = prefs.getString("renderer-id", null)
-        check(expected == null || tv.id == expected) { "The TV at this address has changed. Choose it again in TV settings." }
         renderer = tv
+        volumeDescription = tv.description
+        volumeRendererId = tv.id
         wake = getSystemService(PowerManager::class.java).newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK, "MovieWorld:TvPlayback").apply { acquire(6 * 60 * 60 * 1000L) }
         val db = PlaybackDatabase.get(this).access()
@@ -464,25 +693,13 @@ class PlaybackService : Service() {
                     }
                 } ?: error("Cannot open the selected video. Select it again.")
                 temporary!! to mime
-            } else {
-                val telegram = TelegramSource.get(this).also { source = it; it.start() }
-                update("Finding movie in Telegram...")
-                val resolved = telegram.resolve(intent.getStringExtra("telegram") ?: error("Telegram link unavailable"), intent.getStringExtra("title"))
-                telegram.protectMovie(resolved)
-                val movie = telegram.prepare(resolved)
-
-                update("Downloading movie to phone...")
-                foreground(true)
-                val file = telegram.download(movie) { bytes, total ->
-                    val suffix = if (total > 0) "${bytes * 100 / total}%" else "${bytes / (1024 * 1024)} MB"
-                    update("Downloading $suffix")
-                    foreground(true)
-                }
-                file to movie.mime
-            }
+            } else downloadTvMovie(intent)
             currentCoroutineContext().ensureActive()
             check(media.first.length() > 0) { "The video is empty." }
-            mediaServer = MediaServer(net.address, media.first, media.second, subtitleFile) { detail ->
+            val streamRecovery = StreamRecovery()
+            streamingWifi = StreamingWifiLock(this)
+            mediaServer = MediaServer(net.address, media.first, media.second, subtitleFile,
+                videoAborted = { streamRecovery.aborted(android.os.SystemClock.elapsedRealtime()) }) { detail ->
                 OperationLog.record(this@PlaybackService, "media", detail, movieId = currentId)
             }
             update("Starting ${tv.name}...")
@@ -591,6 +808,35 @@ class PlaybackService : Service() {
                     if (decision != ResumeRecovery.Decision.STOP) {
                         stopping = 0
                     } else if (++stopping >= 2) {
+                        val recovered = commands.withLock {
+                            currentCoroutineContext().ensureActive()
+                            val state = Playback.state.value
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (!stopped && streamRecovery.takeRetry(now, state.playing, state.position, state.duration)) {
+                                // Never replace another movie selected using the TV or another remote.
+                                val sameMovie = try { net.mediaUri(tv) == mediaServer!!.url }
+                                catch (_: Exception) { false }
+                                currentCoroutineContext().ensureActive()
+                                if (sameMovie) {
+                                    OperationLog.record(this@PlaybackService, "playback",
+                                        "Recovering aborted video connection at ${formatTime(state.position)}", movieId = currentId)
+                                    update("Reconnecting video at ${formatTime(state.position)}...")
+                                    resumeRecovery.resume(now, state.position)
+                                    net.play(tv, mediaServer!!.url, state.title, media.second, mediaServer!!.subtitleUrl)
+                                    pendingResume = state.position
+                                    resumeAttempts = 0
+                                    true
+                                } else {
+                                    ownsTransport = false
+                                    false
+                                }
+                            } else false
+                        }
+                        if (recovered) {
+                            stopping = 0
+                            delay(2_000)
+                            continue
+                        }
                         val state = Playback.state.value
                         val finished = state.duration > 0 && state.position >= state.duration - 30
                         update(if (finished) "Playback ended" else "Stopped on the TV. Your saved position is kept.")
@@ -627,9 +873,11 @@ class PlaybackService : Service() {
     }
 
     private suspend fun castFromPc(intent: Intent) {
-        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
-        val selected = prefs.getString("renderer-id", "").orEmpty()
-        check(selected.isNotBlank()) { "Choose a TV in TV settings first." }
+        val tv = TvConnection.get(this).refresh(force = true)
+            ?: error("Choose an available TV for this Wi-Fi in TV settings first.")
+        val selected = tv.id
+        volumeDescription = tv.description
+        volumeRendererId = tv.id
         HomeConnection.get(this).refresh()
         val pc = HomeConnection.get(this).client()
         update("Checking PC and TV...")
@@ -672,6 +920,7 @@ class PlaybackService : Service() {
                         source = tg
                         val file = File(media.file.local.path)
                         if (media.file.local.isDownloadingCompleted && file.isFile) {
+                            MovieDownloads.remember(this, currentId, file)
                             phoneFile = file
                             mime = media.mime
                         }
@@ -721,16 +970,17 @@ class PlaybackService : Service() {
     }
 
     private suspend fun attachPc(intent: Intent) {
-        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
+        val selected = TvConnection.get(this).state.value.savedId.orEmpty()
+        if (selected.isBlank()) { update("No TV selected for this Wi-Fi"); return }
         val pc = HomeConnection.get(this).client()
-        val job = pc.attach(intent.getStringExtra("job").orEmpty(),
-            prefs.getString("renderer-id", "").orEmpty())
+        val job = pc.attach(intent.getStringExtra("job").orEmpty(), selected)
         if (job == null) { update("Playback ended"); return }
         pcPlayback = pc
         monitorPc(pc, job)
     }
 
     private suspend fun monitorPc(pc: PcPlayback, initial: org.json.JSONObject) {
+        volumeRendererId = pc.session(initial).rendererId
         foreground(false)
         var job = initial
         var failures = 0
@@ -782,9 +1032,11 @@ class PlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        volumeController?.close()
         CloudSync.get(this).reconcileNow()
         playback?.cancel()
         mediaServer?.close()
+        streamingWifi?.close()
         wake?.let { if (it.isHeld) it.release() }
         scope.cancel()
         super.onDestroy()

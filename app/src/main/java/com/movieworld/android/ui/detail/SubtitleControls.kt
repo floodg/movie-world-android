@@ -105,11 +105,11 @@ private fun SubtitleControlsForSource(movie: Movie, source: String, enabled: Boo
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (!enabled) Text("Subtitle changes are available before playback.", style = MaterialTheme.typography.bodySmall)
     }
-    if (setup) AlertDialog(onDismissRequest = { setup = false }, title = { Text("Set up subtitle downloads") },
+    if (setup) AlertDialog(onDismissRequest = { setup = false }, title = { com.movieworld.android.VolumeKeyWindow(); Text("Set up subtitle downloads") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { SubtitleSetup() } },
         confirmButton = { TextButton(onClick = { setup = false }) { Text("Done") } })
     results?.let { matches ->
-        AlertDialog(onDismissRequest = { if (!busy) results = null }, title = { Text("Subtitles for ${movie.title}") },
+        AlertDialog(onDismissRequest = { if (!busy) results = null }, title = { com.movieworld.android.VolumeKeyWindow(); Text("Subtitles for ${movie.title}") },
             text = {
                 Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                     Text("Choose the release closest to your movie file. Timing can differ between releases.")

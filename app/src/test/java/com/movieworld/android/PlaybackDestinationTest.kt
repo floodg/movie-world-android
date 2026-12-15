@@ -5,11 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackDestinationTest {
-    @Test fun tvIsDefaultOnlyWhenPcAndRendererAreBothAvailable() {
-        assertEquals(PlaybackDestination.TV, defaultDestination(true, true))
-        assertEquals(PlaybackDestination.DEVICE, defaultDestination(true, false))
-        assertEquals(PlaybackDestination.DEVICE, defaultDestination(false, true))
-        assertEquals(PlaybackDestination.DEVICE, defaultDestination(false, false))
+    @Test fun savedTvIsDefaultAtHomeAndAtMumsWithoutAPc() {
+        assertEquals(PlaybackDestination.TV, defaultDestination(true))
+        assertEquals(PlaybackDestination.DEVICE, defaultDestination(false))
+        assertEquals(PlaybackDestination.TV, HomeConnectionState(wifi = true, tvAvailable = true).destination)
+        assertEquals(PlaybackDestination.TV, HomeConnectionState(wifi = true, address = "http://192.168.1.2", tvAvailable = true).destination)
+        assertEquals(PlaybackDestination.DEVICE, HomeConnectionState(tvAvailable = true).destination)
     }
     @Test fun noWifiAndMissingPcHaveUsablePhoneDefaults() {
         assertEquals(PlaybackDestination.DEVICE, HomeConnectionState().destination)

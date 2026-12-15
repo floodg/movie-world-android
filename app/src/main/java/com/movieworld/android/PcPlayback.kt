@@ -4,6 +4,8 @@ import java.net.HttpURLConnection
 import java.util.UUID
 import org.json.JSONObject
 
+internal data class PcCapabilities(val playback: Boolean, val catalogue: Boolean)
+
 /** Wi-Fi-only connection to the PC-owned playback session. */
 class PcPlayback(private val net: TvNetwork, address: String) {
     private val base = net.validate(address.trim().trimEnd('/')).let {
@@ -61,7 +63,22 @@ class PcPlayback(private val net: TvNetwork, address: String) {
     fun uploadOperations(events: org.json.JSONArray): JSONObject = request("/api/operations", JSONObject().put("events", events), timeout = 10000)
 
     fun check(timeout: Int = 3000) {
-        check(request("/api/tv/session", timeout = timeout).optBoolean("enabled")) { "Enable TV playback on the PC server first." }
+        check(capabilities(timeout).playback) { "Enable TV playback on the PC server first." }
+    }
+
+    internal fun capabilities(timeout: Int = 3000): PcCapabilities =
+        request("/api/tv/session", timeout = timeout).let {
+            PcCapabilities(it.optBoolean("enabled"), it.optBoolean("catalogue_updates"))
+        }
+
+    internal fun catalogueChanges(cursor: CatalogueCursor, through: Long? = null, wait: Boolean = false): JSONObject {
+        val query = buildString {
+            append("source=${cursor.source}&after=${cursor.revision}")
+            if (through != null) append("&through=$through")
+            if (wait) append("&wait=20")
+        }
+        return request("/api/catalogue/changes?$query", timeout = if (wait) 25_000 else 6000,
+            maxResponseBytes = 2 * 1024 * 1024)
     }
 
     fun prepareFavourite(movieId: String) = request("/api/playback/prepare", JSONObject().put("movie_id", movieId.toInt()))
